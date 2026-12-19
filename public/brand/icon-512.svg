@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#4A665A"/>
+  <g transform="translate(70, 38) scale(3.1)">
+    <path d="M28 74 V54 C28 31 43 18 60 18 C77 18 92 31 92 54 V74" stroke="#FAF7F2" stroke-width="2" stroke-linecap="round" stroke-dasharray="10 5" opacity="0.65"/>
+    <path d="M60 33 C55 40 54 48 60 53 C66 48 65 40 60 33 Z" stroke="#D89A84" stroke-width="2.2" fill="#C47D64" fill-opacity="0.28" stroke-linejoin="round"/>
+    <path d="M60 53 C52 51 49 44 51 38 C55 41 58 46 60 53 Z" stroke="#D89A84" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M60 53 C68 51 71 44 69 38 C65 41 62 46 60 53 Z" stroke="#D89A84" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M60 88 C60 72 52 62 40 46 C36 39 38 28 48 22" stroke="#FAF7F2" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M60 88 C60 72 68 62 80 46 C84 39 82 28 72 22" stroke="#FAF7F2" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M56 72 C49 69 46 62 50 58 C55 61 57 67 56 72 Z" stroke="#FAF7F2" stroke-width="1.8" fill="#4A665A"/>
+    <path d="M64 72 C71 69 74 62 70 58 C65 61 63 67 64 72 Z" stroke="#FAF7F2" stroke-width="1.8" fill="#4A665A"/>
+    <path d="M44 54 C36 53 32 47 35 42 C40 44 43 49 44 54 Z" stroke="#FAF7F2" stroke-width="1.8" fill="#4A665A"/>
+    <path d="M76 54 C84 53 88 47 85 42 C80 44 77 49 76 54 Z" stroke="#FAF7F2" stroke-width="1.8" fill="#4A665A"/>
+    <path d="M60 89 C49 82 36 80 24 83 L31 71 C42 69 52 72 60 79 C68 72 78 69 89 71 L96 83 C84 80 71 82 60 89 Z" stroke="#FAF7F2" stroke-width="2.2" fill="#4A665A" stroke-linejoin="round"/>
+    <path d="M22 90 C36 87 49 88 60 93 C71 88 84 87 98 90" stroke="#D89A84" stroke-width="2" stroke-linecap="round"/>
+    <path d="M19 94 H55 C57 96.5 63 96.5 65 94 H101" stroke="#FAF7F2" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <text x="256" y="418" text-anchor="middle" fill="#FAF7F2" font-family="Georgia, serif" font-size="42" letter-spacing="4">ESCOLA DA ALMA</text>
+</svg>
