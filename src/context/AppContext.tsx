@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { INITIAL_DAILY_REFLECTION } from '../data/mockData';
 import {
   authService,
   computePlanExpiration,
@@ -6,8 +14,10 @@ import {
   generateInviteToken,
   LoginAttemptResult,
   normalizeBirthDate,
+  toYoutubeNoCookieEmbed,
 } from '../services/authService';
-import { dataService, STORAGE_KEYS } from '../services/dataService';
+import { dataService } from '../services/dataService';
+import { isFirebaseConfigured } from '../services/firebaseConfig';
 import {
   AccessPlanType,
   AppNotification,
@@ -66,7 +76,7 @@ function triggerBrowserNotificationIfAllowed(notif: AppNotification) {
         icon: '/brand/icon-192.svg',
       });
     } catch {
-      // Silencioso em navegadores mobile que exigem SW registration para showNotification
+      // Silencioso em navegadores mobile que exigem SW registration
     }
   }
 }
@@ -104,9 +114,10 @@ interface AppContextValue {
     confirmName?: string;
     confirmBirthDate?: string;
     inviteToken?: string | null;
-  }) => LoginAttemptResult;
+    termsAccepted?: boolean;
+  }) => Promise<LoginAttemptResult>;
   loginAsStudentDemo: () => void;
-  loginAsAdmin: (password?: string) => LoginAttemptResult;
+  loginAsAdmin: (email?: string, password?: string) => Promise<LoginAttemptResult>;
   logout: () => void;
   toggleLessonComplete: (courseId: string, moduleId: string, lessonId: string) => void;
   markLastWatched: (courseId: string, moduleId: string, lessonId: string) => void;
@@ -136,55 +147,49 @@ interface AppContextValue {
   ) => { totalLessons: number; completedLessons: number; percent: number };
 }
 
+const EMPTY_PROGRESS: StudentProgressState = {
+  completedLessonIds: [],
+  favoriteCourseIds: [],
+  favoriteBookIds: [],
+  lastWatched: {
+    courseId: '',
+    moduleId: '',
+    lessonId: '',
+    partialOffset: 0,
+  },
+  bookBookmarks: {},
+};
+
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [students, setStudents] = useState<StudentRecord[]>(() =>
-    dataService.getStudents()
-  );
-
   const hasInviteParamInUrl =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).has('convite');
 
   const [user, setUser] = useState<UserSession | null>(() => {
     if (hasInviteParamInUrl) {
-      authService.logout();
+      void authService.logout();
       return null;
     }
-    const current = authService.getCurrentUser();
-    if (!current) return null;
-    if (current.role === 'student') {
-      const list = dataService.getStudents();
-      const match = list.find((s) => s.id === current.id);
-      if (!match || match.status !== 'Ativo') {
-        authService.logout();
-        return null;
-      }
-    }
-    return current;
+    return authService.getCurrentUser();
   });
 
   const [activeTab, setActiveTabState] = useState<NavTab>(() =>
     authService.getCurrentUser()?.role === 'admin' ? 'admin' : 'inicio'
   );
-  const [courses, setCourses] = useState<Course[]>(() => dataService.getCourses());
-  const [books, setBooks] = useState<DigitalBook[]>(() => dataService.getBooks());
-  const [progress, setProgress] = useState<StudentProgressState>(() =>
-    dataService.getProgress()
+
+  // `students` só existe em memória para a Psicóloga Admin; para alunas permanece sempre vazio `[]`.
+  const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [books, setBooks] = useState<DigitalBook[]>([]);
+  const [progress, setProgress] = useState<StudentProgressState>(EMPTY_PROGRESS);
+  const [journalEntries, setJournalEntries] = useState<TccJournalEntry[]>([]);
+  const [freeNotes, setFreeNotes] = useState<StudentFreeNote[]>([]);
+  const [dailyReflection, setDailyReflection] = useState<DailyReflection>(
+    INITIAL_DAILY_REFLECTION
   );
-  const [journalEntries, setJournalEntries] = useState<TccJournalEntry[]>(() =>
-    dataService.getJournalEntries()
-  );
-  const [freeNotes, setFreeNotes] = useState<StudentFreeNote[]>(() =>
-    dataService.getFreeNotes()
-  );
-  const [dailyReflection, setDailyReflection] = useState<DailyReflection>(() =>
-    dataService.getDailyReflection()
-  );
-  const [notifications, setNotifications] = useState<AppNotification[]>(() =>
-    dataService.getNotifications()
-  );
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [liveToastNotification, setLiveToastNotification] =
     useState<AppNotification | null>(null);
   const [isNotebookModalOpen, setIsNotebookModalOpen] = useState(false);
@@ -193,66 +198,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     useState<ActiveLessonSelection | null>(null);
   const [selectedBookReaderId, setSelectedBookReaderId] = useState<string | null>(null);
 
-  // Sincronização em tempo real entre abas abertas (ex.: Aba 1 Aluna <-> Aba 2 Dra. Fernanda)
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const initialNotifLoadRef = useRef<boolean>(true);
+
+  // Sincroniza estado do Firebase Auth caso a sessão expire no servidor
   useEffect(() => {
-    const handleStorageSync = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEYS.FREE_NOTES) {
-        setFreeNotes(dataService.getFreeNotes());
-      } else if (e.key === STORAGE_KEYS.DAILY_REFLECTION) {
-        setDailyReflection(dataService.getDailyReflection());
-      } else if (e.key === STORAGE_KEYS.COURSES) {
-        setCourses(dataService.getCourses());
-      } else if (e.key === STORAGE_KEYS.BOOKS) {
-        setBooks(dataService.getBooks());
-      } else if (e.key === STORAGE_KEYS.STUDENTS) {
-        setStudents(dataService.getStudents());
-      } else if (e.key === STORAGE_KEYS.NOTIFICATIONS) {
-        const updatedList = dataService.getNotifications();
-        setNotifications(updatedList);
-
-        const newest = updatedList[0];
-        const expectedAudience = user?.role === 'admin' ? 'admin' : 'students';
-        if (user && newest && newest.audience === expectedAudience) {
-          setLiveToastNotification(newest);
-          triggerBrowserNotificationIfAllowed(newest);
-        }
+    if (!isFirebaseConfigured()) return;
+    let resolvedInitial = false;
+    const unsub = authService.subscribeAuthChanges((fbUser) => {
+      if (!fbUser && resolvedInitial) {
+        setUser(null);
       }
+      resolvedInitial = true;
+    });
+    return unsub;
+  }, []);
+
+  // Assinaturas em tempo real do Firestore condicionadas ao usuário autenticado
+  useEffect(() => {
+    if (!user) {
+      setStudents([]);
+      setFreeNotes([]);
+      setNotifications([]);
+      setJournalEntries([]);
+      seenNotificationIdsRef.current.clear();
+      initialNotifLoadRef.current = true;
+      return;
+    }
+
+    // Carrega Diário Prático de TCC estritamente local deste dispositivo/usuária
+    setJournalEntries(dataService.getJournalEntries(user.id));
+
+    if (user.role === 'admin') {
+      void dataService.ensureInitialCatalogSeeded();
+    }
+
+    const readerKey = user.role === 'admin' ? 'admin-fernanda-01' : user.id;
+
+    const unsubs: Array<() => void> = [
+      dataService.subscribeCourses(setCourses),
+      dataService.subscribeBooks(setBooks),
+      dataService.subscribeDailyReflection(setDailyReflection),
+      dataService.subscribeOccurrences(user.role, user.id, setFreeNotes),
+      dataService.subscribeStudentProgress(user.id, setProgress),
+      dataService.subscribeNotifications(user.role, (list) => {
+        setNotifications(list);
+
+        if (initialNotifLoadRef.current) {
+          list.forEach((n) => seenNotificationIdsRef.current.add(n.id));
+          initialNotifLoadRef.current = false;
+          return;
+        }
+
+        const brandNew = list.find(
+          (n) =>
+            !seenNotificationIdsRef.current.has(n.id) &&
+            !n.readByIds.includes(readerKey)
+        );
+        list.forEach((n) => seenNotificationIdsRef.current.add(n.id));
+
+        if (brandNew) {
+          setLiveToastNotification(brandNew);
+          triggerBrowserNotificationIfAllowed(brandNew);
+        }
+      }),
+    ];
+
+    if (user.role === 'admin') {
+      unsubs.push(dataService.subscribeStudentsForAdmin(setStudents));
+    } else {
+      setStudents([]);
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
     };
+  }, [user?.id, user?.role]);
 
-    window.addEventListener('storage', handleStorageSync);
-    return () => window.removeEventListener('storage', handleStorageSync);
-  }, [user]);
-
-  // Limpa o toast flutuante automaticamente após 6 segundos
+  // Limpa o toast flutuante automaticamente após 6,5 segundos
   useEffect(() => {
     if (!liveToastNotification) return;
     const timer = setTimeout(() => setLiveToastNotification(null), 6500);
     return () => clearTimeout(timer);
   }, [liveToastNotification]);
-
-  const pushNotification = (
-    payload: Omit<AppNotification, 'id' | 'createdAt' | 'readByIds'>
-  ) => {
-    const newNotif: AppNotification = {
-      ...payload,
-      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      createdAt: nowFormattedLabel(),
-      readByIds: [],
-    };
-
-    setNotifications((prev) => {
-      const next = [newNotif, ...prev].slice(0, 50);
-      dataService.saveNotifications(next);
-      return next;
-    });
-
-    // Se o destinatário estiver ativo ou permitir notificações nativas
-    const currentAudience = user?.role === 'admin' ? 'admin' : 'students';
-    if (user && newNotif.audience === currentAudience) {
-      setLiveToastNotification(newNotif);
-      triggerBrowserNotificationIfAllowed(newNotif);
-    }
-  };
 
   const readerKey = user?.role === 'admin' ? 'admin-fernanda-01' : user?.id ?? '';
 
@@ -267,31 +295,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return myNotifications.filter((n) => !n.readByIds.includes(readerKey)).length;
   }, [myNotifications, readerKey]);
 
+  const pushNotification = (
+    payload: Omit<AppNotification, 'id' | 'createdAt' | 'createdAtMs' | 'readByIds'>
+  ) => {
+    const newNotif: AppNotification = {
+      ...payload,
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: nowFormattedLabel(),
+      createdAtMs: Date.now(),
+      readByIds: [],
+    };
+    seenNotificationIdsRef.current.add(newNotif.id);
+    if (!isFirebaseConfigured()) {
+      setNotifications((prev) => [newNotif, ...prev].slice(0, 50));
+    }
+    void dataService.createNotification(newNotif);
+  };
+
   const markNotificationAsRead = (notificationId: string) => {
     if (!readerKey) return;
-    setNotifications((prev) => {
-      const next = prev.map((n) =>
+    setNotifications((prev) =>
+      prev.map((n) =>
         n.id === notificationId && !n.readByIds.includes(readerKey)
           ? { ...n, readByIds: [...n.readByIds, readerKey] }
           : n
-      );
-      dataService.saveNotifications(next);
-      return next;
-    });
+      )
+    );
+    void dataService.markNotificationRead(notificationId, readerKey);
   };
 
   const markAllMyNotificationsAsRead = () => {
     if (!readerKey || !user) return;
-    const targetAudience = user.role === 'admin' ? 'admin' : 'students';
-    setNotifications((prev) => {
-      const next = prev.map((n) =>
-        n.audience === targetAudience && !n.readByIds.includes(readerKey)
+    const unreadList = myNotifications.filter((n) => !n.readByIds.includes(readerKey));
+    setNotifications((prev) =>
+      prev.map((n) =>
+        !n.readByIds.includes(readerKey)
           ? { ...n, readByIds: [...n.readByIds, readerKey] }
           : n
-      );
-      dataService.saveNotifications(next);
-      return next;
-    });
+      )
+    );
+    void dataService.markAllNotificationsRead(unreadList, readerKey);
   };
 
   const dismissLiveToast = () => setLiveToastNotification(null);
@@ -340,53 +383,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveTab('admin');
       return;
     }
-
     if (notif.category === 'curso' && notif.targetCourseId) {
       openCoursePlayer(notif.targetCourseId);
       return;
     }
-
     if (notif.category === 'livro' && notif.targetBookId) {
       setActiveTabState('livros');
       openBookReader(notif.targetBookId);
       return;
     }
-
     setActiveTab('inicio');
   };
 
-  const attemptCodeLogin = (params: {
+  const attemptCodeLogin = async (params: {
     accessCode: string;
     confirmName?: string;
     confirmBirthDate?: string;
     inviteToken?: string | null;
-  }): LoginAttemptResult => {
-    const result = authService.attemptCodeLogin({
+    termsAccepted?: boolean;
+  }): Promise<LoginAttemptResult> => {
+    // Em modo DEV sem Firebase configurado, permite testar com lista mock local
+    let devStudents: StudentRecord[] | undefined;
+    if (import.meta.env.DEV && !isFirebaseConfigured()) {
+      const { INITIAL_STUDENTS } = await import('../data/mockData');
+      try {
+        const raw = localStorage.getItem('escola_alma_students_v3');
+        devStudents = raw ? (JSON.parse(raw) as StudentRecord[]) : INITIAL_STUDENTS;
+      } catch {
+        devStudents = INITIAL_STUDENTS;
+      }
+    }
+
+    const result = await authService.attemptCodeLogin({
       ...params,
-      students,
+      devFallbackStudents: devStudents,
     });
 
     if (result.ok) {
-      const nowStr = new Date().toLocaleDateString('pt-BR');
-      const timeStr = new Date().toLocaleTimeString('pt-BR', {
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-
-      setStudents((prev) => {
-        const next = prev.map((s) =>
+      if (import.meta.env.DEV && !isFirebaseConfigured() && devStudents) {
+        const nowStr = new Date().toLocaleDateString('pt-BR');
+        const updated = devStudents.map((s) =>
           s.id === result.session.id
             ? {
                 ...s,
                 firstAccessConfirmed: true,
                 activatedAt: s.activatedAt ?? nowStr,
-                lastAccess: `Hoje, ${timeStr}`,
+                termsAcceptedAt: s.termsAcceptedAt ?? new Date().toISOString(),
+                lastAccess: nowFormattedLabel(),
               }
             : s
         );
-        dataService.saveStudents(next);
-        return next;
-      });
+        localStorage.setItem('escola_alma_students_v3', JSON.stringify(updated));
+      }
 
       if (typeof window !== 'undefined' && window.location.search.includes('convite')) {
         window.history.replaceState({}, '', window.location.pathname);
@@ -400,23 +448,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const loginAsStudentDemo = () => {
-    const activeStudent =
-      students.find((s) => s.status === 'Ativo' && s.firstAccessConfirmed) ??
-      students.find((s) => s.status === 'Ativo');
-    if (!activeStudent) return;
-    const res = attemptCodeLogin({
-      accessCode: activeStudent.accessCode,
-      confirmName: activeStudent.name,
-      confirmBirthDate: activeStudent.birthDate,
-    });
-    if (res.ok) {
-      setUser(res.session);
-      setActiveTabState('inicio');
+    if (import.meta.env.DEV && !isFirebaseConfigured()) {
+      void attemptCodeLogin({
+        accessCode: 'ALMA-2026',
+        confirmName: 'Mariana Costa',
+        confirmBirthDate: '14/05/1991',
+        termsAccepted: true,
+      });
+      return;
     }
+    // Em produção, direciona com segurança para a tela real de login da aluna
+    logout();
   };
 
-  const loginAsAdmin = (password?: string): LoginAttemptResult => {
-    const res = authService.loginAsAdmin(password);
+  const loginAsAdmin = async (
+    email?: string,
+    password?: string
+  ): Promise<LoginAttemptResult> => {
+    if (!email || !password) {
+      // Quando acionado sem credenciais (ex.: botão de alternar em ProfilePage), exige login real
+      try {
+        sessionStorage.setItem('escola_alma_open_admin_login', '1');
+      } catch {
+        // ignore
+      }
+      logout();
+      return {
+        ok: false,
+        reason: 'admin_auth',
+        message: 'Informe seu e-mail e senha administrativos para continuar.',
+      };
+    }
+
+    const res = await authService.loginAsAdmin(email, password);
     if (res.ok) {
       setUser(res.session);
       setActiveTabState('admin');
@@ -425,7 +489,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
-    authService.logout();
+    void authService.logout();
     setUser(null);
     setSelectedCourseView(null);
     setSelectedBookReaderId(null);
@@ -439,7 +503,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ) => {
     setProgress((prev) => {
       const next = updater(prev);
-      dataService.saveProgress(next);
+      if (user) {
+        void dataService.saveStudentProgress(user.id, next);
+      }
       return next;
     });
   };
@@ -513,29 +579,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
-  /**
-   * Quando uma aluna faz uma anotação -> salva a ocorrência E envia notificação para a Dra. Fernanda!
-   */
   const addFreeNote = (feeling: string, text: string) => {
-    if (!text.trim()) return;
-    const studentName = user?.name ?? 'Mariana Costa';
+    if (!text.trim() || !user) return;
+    const studentName = user.name;
     const cleanFeeling = feeling || 'Expressão livre';
 
     const newNote: StudentFreeNote = {
-      id: `nota-livre-${Date.now()}`,
-      studentId: user?.id ?? 'aluna-mariana-01',
+      id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      studentId: user.id,
       studentName,
       feeling: cleanFeeling,
       text: text.trim(),
       createdAt: nowFormattedLabel(),
+      createdAtMs: Date.now(),
       reviewedByPsychologist: false,
     };
 
-    setFreeNotes((prev) => {
-      const next = [newNote, ...prev];
-      dataService.saveFreeNotes(next);
-      return next;
-    });
+    if (!isFirebaseConfigured()) {
+      setFreeNotes((prev) => [newNote, ...prev]);
+    }
+    void dataService.addOccurrence(newNote);
 
     pushNotification({
       audience: 'admin',
@@ -547,28 +610,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteFreeNote = (noteId: string) => {
-    setFreeNotes((prev) => {
-      const next = prev.filter((n) => n.id !== noteId);
-      dataService.saveFreeNotes(next);
-      return next;
-    });
+    if (!isFirebaseConfigured()) {
+      setFreeNotes((prev) => prev.filter((n) => n.id !== noteId));
+    }
+    void dataService.deleteOccurrence(noteId);
   };
 
   const toggleFreeNoteReviewed = (noteId: string) => {
-    setFreeNotes((prev) => {
-      const next = prev.map((n) =>
-        n.id === noteId
-          ? { ...n, reviewedByPsychologist: !n.reviewedByPsychologist }
-          : n
+    const target = freeNotes.find((n) => n.id === noteId);
+    const nextVal = !target?.reviewedByPsychologist;
+    if (!isFirebaseConfigured()) {
+      setFreeNotes((prev) =>
+        prev.map((n) =>
+          n.id === noteId ? { ...n, reviewedByPsychologist: nextVal } : n
+        )
       );
-      dataService.saveFreeNotes(next);
-      return next;
-    });
+    }
+    void dataService.setOccurrenceReviewed(noteId, nextVal);
   };
 
-  /**
-   * Quando a Dra. Fernanda publica uma Reflexão do Dia -> notifica todas as Alunas!
-   */
   const updateDailyReflection = (title: string, message: string) => {
     const cleanTitle = title.trim() || 'Reflexão do Dia';
     const cleanMsg = message.trim();
@@ -578,8 +638,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: nowFormattedLabel(),
       author: 'Dra. Fernanda Machado',
     };
-    setDailyReflection(updated);
-    dataService.saveDailyReflection(updated);
+    if (!isFirebaseConfigured()) {
+      setDailyReflection(updated);
+    }
+    void dataService.saveDailyReflection(updated);
 
     pushNotification({
       audience: 'students',
@@ -597,7 +659,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setJournalEntries((prev) => {
       const next = [newEntry, ...prev];
-      dataService.saveJournalEntries(next);
+      dataService.saveJournalEntries(next, user?.id ?? 'local');
       return next;
     });
   };
@@ -605,31 +667,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteJournalEntry = (id: string) => {
     setJournalEntries((prev) => {
       const next = prev.filter((e) => e.id !== id);
-      dataService.saveJournalEntries(next);
+      dataService.saveJournalEntries(next, user?.id ?? 'local');
       return next;
     });
   };
 
-  /**
-   * Quando a Dra. Fernanda cria ou atualiza um Curso -> notifica todas as Alunas!
-   */
   const upsertCourse = (course: Course) => {
     const isExisting = courses.some((c) => c.id === course.id);
-    setCourses((prev) => {
-      const idx = prev.findIndex((c) => c.id === course.id);
-      const next =
-        idx >= 0 ? prev.map((c) => (c.id === course.id ? course : c)) : [course, ...prev];
-      dataService.saveCourses(next);
-      return next;
-    });
+    const normalized: Course = {
+      ...course,
+      modules: course.modules.map((m) => ({
+        ...m,
+        lessons: m.lessons.map((l) => ({
+          ...l,
+          videoUrl: toYoutubeNoCookieEmbed(l.videoUrl),
+          videoSource: 'external',
+        })),
+      })),
+    };
+
+    if (!isFirebaseConfigured()) {
+      setCourses((prev) =>
+        isExisting
+          ? prev.map((c) => (c.id === normalized.id ? normalized : c))
+          : [normalized, ...prev]
+      );
+    }
+    void dataService.upsertCourse(normalized);
 
     pushNotification({
       audience: 'students',
       category: 'curso',
-      targetCourseId: course.id,
+      targetCourseId: normalized.id,
       title: isExisting
-        ? `Novidades no curso: ${course.title}`
-        : `Novo curso publicado: ${course.title}`,
+        ? `Novidades no curso: ${normalized.title}`
+        : `Novo curso publicado: ${normalized.title}`,
       message: isExisting
         ? 'No seu tempo: a Dra. Fernanda atualizou aulas neste curso para você.'
         : 'Um novo percurso terapêutico com a Dra. Fernanda já está disponível.',
@@ -637,25 +709,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteCourse = (courseId: string) => {
-    setCourses((prev) => {
-      const next = prev.filter((c) => c.id !== courseId);
-      dataService.saveCourses(next);
-      return next;
-    });
+    if (!isFirebaseConfigured()) {
+      setCourses((prev) => prev.filter((c) => c.id !== courseId));
+    }
+    void dataService.deleteCourse(courseId);
   };
 
-  /**
-   * Quando a Dra. Fernanda adiciona ou atualiza um Livro Digital -> notifica todas as Alunas!
-   */
   const upsertBook = (book: DigitalBook) => {
     const isExisting = books.some((b) => b.id === book.id);
-    setBooks((prev) => {
-      const idx = prev.findIndex((b) => b.id === book.id);
-      const next =
-        idx >= 0 ? prev.map((b) => (b.id === book.id ? book : b)) : [book, ...prev];
-      dataService.saveBooks(next);
-      return next;
-    });
+    if (!isFirebaseConfigured()) {
+      setBooks((prev) =>
+        isExisting
+          ? prev.map((b) => (b.id === book.id ? book : b))
+          : [book, ...prev]
+      );
+    }
+    void dataService.upsertBook(book);
 
     pushNotification({
       audience: 'students',
@@ -670,11 +739,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteBook = (bookId: string) => {
-    setBooks((prev) => {
-      const next = prev.filter((b) => b.id !== bookId);
-      dataService.saveBooks(next);
-      return next;
-    });
+    if (!isFirebaseConfigured()) {
+      setBooks((prev) => prev.filter((b) => b.id !== bookId));
+    }
+    void dataService.deleteBook(bookId);
   };
 
   const createStudentInvite = (payload: CreateMinimalStudentPayload): StudentRecord => {
@@ -683,7 +751,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const exp = computePlanExpiration(payload.planType);
 
     const newStudent: StudentRecord = {
-      id: `aluna-${Date.now()}`,
+      id: `aluna-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: payload.name.trim(),
       birthDate: normalizeBirthDate(payload.birthDate),
       accessCode: code,
@@ -696,38 +764,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       planType: payload.planType,
       expiresAtIso: exp.expiresAtIso,
       expiresAtLabel: exp.expiresAtLabel,
+      createdAtMs: Date.now(),
     };
 
-    setStudents((prev) => {
-      const next = [newStudent, ...prev];
-      dataService.saveStudents(next);
-      return next;
-    });
-
+    if (!isFirebaseConfigured()) {
+      setStudents((prev) => [newStudent, ...prev]);
+    }
+    void dataService.upsertStudentRecord(newStudent);
     return newStudent;
   };
 
   const regenerateStudentCode = (studentId: string): StudentRecord | undefined => {
+    const existing = students.find((s) => s.id === studentId);
+    if (!existing) return undefined;
+
     const newCode = generateAccessCode(students.map((s) => s.accessCode));
     const newToken = generateInviteToken();
-    let updatedRecord: StudentRecord | undefined;
+    const updatedRecord: StudentRecord = {
+      ...existing,
+      accessCode: newCode,
+      inviteToken: newToken,
+      firstAccessConfirmed: false,
+      lastAccess: 'Novo código gerado • Aguardando 1º acesso',
+    };
 
-    setStudents((prev) => {
-      const next = prev.map((s) => {
-        if (s.id !== studentId) return s;
-        updatedRecord = {
-          ...s,
-          accessCode: newCode,
-          inviteToken: newToken,
-          firstAccessConfirmed: false,
-          lastAccess: 'Novo código gerado • Aguardando 1º acesso',
-        };
-        return updatedRecord;
-      });
-      dataService.saveStudents(next);
-      return next;
-    });
-
+    if (!isFirebaseConfigured()) {
+      setStudents((prev) =>
+        prev.map((s) => (s.id === studentId ? updatedRecord : s))
+      );
+    }
+    void dataService.upsertStudentRecord(updatedRecord);
     return updatedRecord;
   };
 
@@ -736,6 +802,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     status: StudentAccessStatus,
     planType: AccessPlanType
   ) => {
+    const existing = students.find((s) => s.id === studentId);
+    if (!existing) return;
+
     const exp =
       status === 'Ativo'
         ? computePlanExpiration(planType)
@@ -744,29 +813,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             expiresAtLabel: 'Acesso pausado',
           };
 
-    setStudents((prev) => {
-      const next: StudentRecord[] = prev.map((s) =>
-        s.id === studentId
-          ? {
-              ...s,
-              status,
-              planType,
-              expiresAtIso: exp.expiresAtIso,
-              expiresAtLabel: exp.expiresAtLabel,
-            }
-          : s
-      );
-      dataService.saveStudents(next);
-      return next;
-    });
+    const updated: StudentRecord = {
+      ...existing,
+      status,
+      planType,
+      expiresAtIso: exp.expiresAtIso,
+      expiresAtLabel: exp.expiresAtLabel,
+    };
+
+    if (!isFirebaseConfigured()) {
+      setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+    }
+    void dataService.upsertStudentRecord(updated);
   };
 
   const deleteStudent = (studentId: string) => {
-    setStudents((prev) => {
-      const next = prev.filter((s) => s.id !== studentId);
-      dataService.saveStudents(next);
-      return next;
-    });
+    if (!isFirebaseConfigured()) {
+      setStudents((prev) => prev.filter((s) => s.id !== studentId));
+    }
+    void dataService.deleteStudentRecord(studentId);
   };
 
   const getCourseStats = useMemo(() => {

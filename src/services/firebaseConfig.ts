@@ -1,12 +1,7 @@
-/**
- * Configuração desacoplada para integração futura com Firebase
- * (Firebase Auth + Cloud Firestore + Firebase Storage).
- *
- * Para ativar em produção:
- * 1. Instale o SDK: `npm install firebase`
- * 2. Preencha as variáveis `VITE_FIREBASE_*` no `.env.local` e no painel da Vercel
- * 3. Altere `VITE_DATA_PROVIDER=firebase`
- */
+import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
+import { Auth, getAuth } from 'firebase/auth';
+import { Firestore, getFirestore } from 'firebase/firestore';
+import { FirebaseStorage, getStorage } from 'firebase/storage';
 
 export interface FirebaseEnvConfig {
   apiKey: string;
@@ -17,26 +12,49 @@ export interface FirebaseEnvConfig {
   appId: string;
 }
 
-export const DATA_PROVIDER =
-  (import.meta.env.VITE_DATA_PROVIDER as 'local' | 'firebase' | undefined) ?? 'local';
-
 export const firebaseEnvConfig: FirebaseEnvConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY ?? '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ?? '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID ?? '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ?? '',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ?? '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID ?? '',
+  apiKey: (import.meta.env.VITE_FIREBASE_API_KEY ?? '').trim(),
+  authDomain: (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ?? '').trim(),
+  projectId: (import.meta.env.VITE_FIREBASE_PROJECT_ID ?? '').trim(),
+  storageBucket: (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ?? '').trim(),
+  messagingSenderId: (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ?? '').trim(),
+  appId: (import.meta.env.VITE_FIREBASE_APP_ID ?? '').trim(),
 };
 
 export const FIRESTORE_COLLECTIONS = {
-  USERS: 'users',
+  STUDENTS: 'students',
   COURSES: 'courses',
   BOOKS: 'books',
-  PROGRESS: 'student_progress',
-  JOURNAL: 'tcc_journal_entries',
+  DAILY_REFLECTIONS: 'dailyReflections',
+  OCCURRENCES: 'occurrences',
+  NOTIFICATIONS: 'notifications',
+  STUDENT_PROGRESS: 'studentProgress',
 } as const;
 
 export function isFirebaseConfigured(): boolean {
-  return DATA_PROVIDER === 'firebase' && Boolean(firebaseEnvConfig.apiKey && firebaseEnvConfig.projectId);
+  return Boolean(
+    firebaseEnvConfig.apiKey &&
+      firebaseEnvConfig.projectId &&
+      firebaseEnvConfig.appId
+  );
 }
+
+let appInstance: FirebaseApp | null = null;
+let authInstance: Auth | null = null;
+let dbInstance: Firestore | null = null;
+let storageInstance: FirebaseStorage | null = null;
+
+if (isFirebaseConfigured()) {
+  appInstance =
+    getApps().length > 0 ? getApps()[0] : initializeApp(firebaseEnvConfig);
+  authInstance = getAuth(appInstance);
+  dbInstance = getFirestore(appInstance);
+  storageInstance = getStorage(appInstance);
+}
+
+export {
+  appInstance as firebaseApp,
+  authInstance as firebaseAuth,
+  dbInstance as firestoreDb,
+  storageInstance as firebaseStorage,
+};

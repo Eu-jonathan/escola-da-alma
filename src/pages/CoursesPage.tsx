@@ -16,8 +16,7 @@ import {
 } from 'lucide-react';
 import { ResolvedImage } from '../components/common/ResolvedImage';
 import { useApp } from '../context/AppContext';
-import { useResolvedMedia } from '../hooks/useResolvedMedia';
-import { isLocalMediaUri } from '../services/mediaStorageService';
+import { toYoutubeNoCookieEmbed } from '../services/authService';
 import { SupportMaterial } from '../types';
 
 export const CoursesPage: React.FC = () => {
@@ -46,15 +45,6 @@ export const CoursesPage: React.FC = () => {
     selectedModule?.lessons.find((l) => l.id === selectedCourseView?.lessonId) ??
     selectedModule?.lessons[0];
 
-  const isUploadedDeviceVideo = Boolean(
-    selectedLesson &&
-      (selectedLesson.videoSource === 'device' ||
-        isLocalMediaUri(selectedLesson.videoUrl) ||
-        /\.(mp4|webm|mov|ogg)(\?|$)/i.test(selectedLesson.videoUrl))
-  );
-
-  const resolvedVideoSrc = useResolvedMedia(selectedLesson?.videoUrl);
-
   useEffect(() => {
     if (selectedModule) {
       setExpandedModuleIds((prev) =>
@@ -62,7 +52,7 @@ export const CoursesPage: React.FC = () => {
       );
     }
     if (selectedLesson) {
-      setShowVideoPlayer(isLocalMediaUri(selectedLesson.videoUrl));
+      setShowVideoPlayer(false);
     }
   }, [selectedModule?.id, selectedLesson?.id]);
 
@@ -97,10 +87,11 @@ export const CoursesPage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  // MODO PLAYER DE AULA (SEM ANOTAÇÃO PRESA À AULA — USA O CADERNO LIVRE GLOBAL)
+  // MODO PLAYER DE AULA (YOUTUBE NÃO LISTADO PRIVACY-ENHANCED)
   if (selectedCourse && selectedModule && selectedLesson) {
     const stats = getCourseStats(selectedCourse.id);
     const isCompleted = progress.completedLessonIds.includes(selectedLesson.id);
+    const safeYoutubeEmbedUrl = toYoutubeNoCookieEmbed(selectedLesson.videoUrl);
 
     const flatLessons = selectedCourse.modules.flatMap((m) =>
       m.lessons.map((l) => ({ moduleId: m.id, lesson: l }))
@@ -139,32 +130,14 @@ export const CoursesPage: React.FC = () => {
             <div className="rounded-card overflow-hidden bg-graphite shadow-soft border border-sand">
               <div className="relative aspect-video w-full bg-[#25332D]">
                 {showVideoPlayer ? (
-                  isUploadedDeviceVideo ? (
-                    resolvedVideoSrc ? (
-                      <video
-                        key={resolvedVideoSrc}
-                        src={resolvedVideoSrc}
-                        controls
-                        playsInline
-                        controlsList="nodownload"
-                        className="w-full h-full object-contain bg-black"
-                      >
-                        Seu navegador não suporta reprodução direta de vídeo.
-                      </video>
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-linen text-sm">
-                        Carregando vídeo da aula...
-                      </div>
-                    )
-                  ) : (
-                    <iframe
-                      src={`${selectedLesson.videoUrl}?rel=0`}
-                      title={selectedLesson.title}
-                      className="w-full h-full"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
-                  )
+                  <iframe
+                    src={safeYoutubeEmbedUrl}
+                    title={selectedLesson.title}
+                    className="w-full h-full"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                  />
                 ) : (
                   <div className="absolute inset-0 flex flex-col justify-between p-5 sm:p-7 text-linen bg-gradient-to-br from-[#374E44] via-[#4A665A] to-[#2F3E37]">
                     <div className="flex items-center justify-between">
@@ -194,11 +167,7 @@ export const CoursesPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center justify-between text-[11px] text-linen/70">
-                      <span>
-                        {selectedLesson.videoFileName
-                          ? `Vídeo exclusivo • ${selectedLesson.videoFileName}`
-                          : 'Áudio e vídeo em ambiente reservado'}
-                      </span>
+                      <span>Vídeo exclusivo em modo privado (sem rastreamento)</span>
                       <span>Assista no seu ritmo</span>
                     </div>
                   </div>
@@ -286,7 +255,6 @@ export const CoursesPage: React.FC = () => {
               </div>
             </div>
 
-            {/* MATERIAL DE APOIO (QUANDO EXISTIR NA AULA) */}
             {selectedLesson.materials.length > 0 && (
               <div className="bg-white rounded-card border border-sand shadow-soft p-5 space-y-3">
                 <h3 className="font-serif text-base text-graphite font-medium">

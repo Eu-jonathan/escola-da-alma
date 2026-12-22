@@ -1,0 +1,40 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin'
+      );
+    }
+
+    // Imagens de capa de cursos e livros (máx. 5 MB, apenas formatos de imagem seguros)
+    match /covers/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin()
+        && request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
+      allow delete: if isAdmin();
+    }
+
+    // Livros digitais e apostilas em PDF (máx. 25 MB, apenas application/pdf)
+    match /books/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin()
+        && request.resource != null
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+      allow delete: if isAdmin();
+    }
+
+    // Bloqueia qualquer outro caminho ou upload de vídeos pesados no Storage
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,42 +1,21 @@
+import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
+import { firebaseStorage, isFirebaseConfigured } from './firebaseConfig';
+
 /**
- * Serviço de Armazenamento de Mídia (Vídeos, Capas e PDFs enviados do dispositivo).
+ * Serviço de Armazenamento de Mídia em Nuvem (Firebase Storage).
  *
- * Usa IndexedDB no navegador para suportar arquivos grandes (vídeos MP4/WebM/MOV,
- * imagens de alta resolução e PDFs completos) sem o limite de 5 MB do localStorage.
+ * Aceita ESTRITAMENTE:
+ * - Imagens de capa (`covers`): JPEG, PNG, WebP ou GIF até 5 MB
+ * - Livros/apostilas (`books`): PDF até 25 MB
  *
- * Arquitetura espelhada para futura substituição direta pelo Firebase Storage
- * (`uploadBytesResumable` + `getDownloadURL`).
+ * Vídeos de aulas NÃO são enviados ao Storage (utilizam links não listados do YouTube).
  */
 
-const DB_NAME = 'escola_alma_media_db_v1';
-const STORE_NAME = 'media_files';
+export type AllowedMediaFolder = 'covers' | 'books';
 
-export interface StoredMediaRecord {
-  id: string;
-  name: string;
-  mimeType: string;
-  size: number;
-  folder: 'videos' | 'covers' | 'books';
-  blob: Blob;
-  createdAt: string;
-}
-
-// Cache em memória de ObjectURLs ativos para evitar recriação desnecessária
-const objectUrlCache = new Map<string, string>();
-
-function openMediaDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const MAX_COVER_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_BOOK_PDF_BYTES = 25 * 1024 * 1024; // 25 MB
 
 export function isLocalMediaUri(uri?: string): boolean {
   return Boolean(uri && uri.startsWith('idb://'));
@@ -48,79 +27,105 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function sanitizeFileName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .toLowerCase();
+}
+
+export function validateMediaFile(file: File, folder: AllowedMediaFolder): void {
+  if (folder === 'covers') {
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      throw new Error(
+        'Formato de imagem inválido. Envie apenas JPG, PNG, WebP ou GIF.'
+      );
+    }
+    if (file.size > MAX_COVER_BYTES) {
+      throw new Error('A imagem de capa deve ter no máximo 5 MB.');
+    }
+    return;
+  }
+
+  if (folder === 'books') {
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      throw new Error('Formato inválido. Envie apenas arquivos PDF (.pdf).');
+    }
+    if (file.size > MAX_BOOK_PDF_BYTES) {
+      throw new Error('O arquivo PDF deve ter no máximo 25 MB.');
+    }
+  }
+}
+
 export const mediaStorageService = {
-  /**
-   * Salva um arquivo enviado do dispositivo (vídeo, imagem de capa ou PDF)
-   * e retorna uma URI `idb://<id>` persistente.
-   */
   async uploadFile(
     file: File,
-    folder: StoredMediaRecord['folder'],
+    folder: AllowedMediaFolder,
     onProgress?: (percent: number) => void
   ): Promise<{ uri: string; fileName: string; sizeLabel: string }> {
-    onProgress?.(20);
-    const db = await openMediaDb();
-    const id = `${folder}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const uri = `idb://${id}`;
+    validateMediaFile(file, folder);
 
-    const record: StoredMediaRecord = {
-      id,
-      name: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      size: file.size,
-      folder,
-      blob: file,
-      createdAt: new Date().toISOString(),
-    };
+    if (!isFirebaseConfigured() || !firebaseStorage) {
+      if (import.meta.env.DEV) {
+        onProgress?.(100);
+        const devUrl = URL.createObjectURL(file);
+        return {
+          uri: devUrl,
+          fileName: file.name,
+          sizeLabel: formatFileSize(file.size),
+        };
+      }
+      throw new Error(
+        'Firebase Storage não está configurado. Verifique as variáveis VITE_FIREBASE_*.'
+      );
+    }
 
-    onProgress?.(65);
+    const safeName = sanitizeFileName(file.name);
+    const storagePath = `${folder}/${Date.now()}-${safeName}`;
+    const storageRef = ref(firebaseStorage, storagePath);
 
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+    const downloadUrl = await new Promise<string>((resolve, reject) => {
+      const task = uploadBytesResumable(storageRef, file, {
+        contentType:
+          folder === 'books' ? 'application/pdf' : file.type || 'image/jpeg',
+      });
+
+      task.on(
+        'state_changed',
+        (snapshot) => {
+          if (snapshot.totalBytes > 0) {
+            const pct = Math.round(
+              (snapshot.bytesTransferred / snapshot.totalBytes) * 100
+            );
+            onProgress?.(pct);
+          }
+        },
+        (error) => reject(error),
+        async () => {
+          try {
+            const url = await getDownloadURL(task.snapshot.ref);
+            resolve(url);
+          } catch (err) {
+            reject(err);
+          }
+        }
+      );
     });
-
-    // Pré-aquece o cache de URL para exibição imediata
-    const objectUrl = URL.createObjectURL(file);
-    objectUrlCache.set(uri, objectUrl);
 
     onProgress?.(100);
     return {
-      uri,
+      uri: downloadUrl,
       fileName: file.name,
       sizeLabel: formatFileSize(file.size),
     };
   },
 
-  /**
-   * Converte uma URI `idb://...` em uma URL reproduzível pelo navegador (`blob:...`),
-   * ou devolve a própria URL caso seja um link externo comum.
-   */
   async resolveMediaUrl(uri?: string): Promise<string> {
     if (!uri) return '';
-    if (!isLocalMediaUri(uri)) return uri;
-
-    const cached = objectUrlCache.get(uri);
-    if (cached) return cached;
-
-    try {
-      const id = uri.replace('idb://', '');
-      const db = await openMediaDb();
-      const record = await new Promise<StoredMediaRecord | undefined>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const req = tx.objectStore(STORE_NAME).get(id);
-        req.onsuccess = () => resolve(req.result as StoredMediaRecord | undefined);
-        req.onerror = () => reject(req.error);
-      });
-
-      if (!record?.blob) return '';
-      const objectUrl = URL.createObjectURL(record.blob);
-      objectUrlCache.set(uri, objectUrl);
-      return objectUrl;
-    } catch {
-      return '';
-    }
+    return uri;
   },
 };

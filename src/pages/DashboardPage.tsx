@@ -183,6 +183,13 @@ export const DashboardPage: React.FC = () => {
               <span>Enviar para minha psicóloga</span>
             </button>
           </div>
+
+          <p className="text-[11px] text-graphite-muted leading-relaxed pt-2 border-t border-sand-dark/40">
+            <strong className="font-medium text-graphite">Privacidade &amp; Cuidado (LGPD):</strong>{' '}
+            seu relato é confidencial e visto exclusivamente pela Dra. Fernanda Machado para acompanhamento de apoio. Este espaço não substitui atendimento de emergência — em caso de crise intensa ou risco imediato, ligue{' '}
+            <strong className="font-semibold text-graphite">188 (CVV — 24h, ligação gratuita)</strong>{' '}
+            ou procure o serviço de urgência mais próximo.
+          </p>
         </form>
       </section>
 

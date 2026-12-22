@@ -7,3 +7,9 @@ dist-ssr
 !.env.example
 *.zip
 .vercel
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceAccount*.json

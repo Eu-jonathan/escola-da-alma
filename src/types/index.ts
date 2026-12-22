@@ -10,6 +10,7 @@ export interface UserSession {
   id: string;
   name: string;
   firstName: string;
+  email?: string;
   role: UserRole;
   avatarUrl?: string;
   joinedAt: string;
@@ -140,6 +141,7 @@ export interface StudentFreeNote {
   feeling: string;
   text: string;
   createdAt: string;
+  createdAtMs?: number;
   reviewedByPsychologist?: boolean;
 }
 
@@ -168,6 +170,7 @@ export interface AppNotification {
   title: string;
   message: string;
   createdAt: string;
+  createdAtMs?: number;
   targetCourseId?: string;
   targetBookId?: string;
   studentName?: string;
@@ -183,10 +186,11 @@ export interface StudentRecord {
   id: string;
   name: string;
   birthDate: string; // Formato DD/MM/AAAA
-  accessCode: string; // Ex.: ALMA-7391
+  accessCode: string; // Ex.: ALMA-7K9P-2X4M
   inviteToken: string; // Token para link de 1º acesso (?convite=...)
   firstAccessConfirmed: boolean;
   activatedAt?: string;
+  termsAcceptedAt?: string;
   joinedAt: string;
   lastAccess: string;
   progressPercent: number;
@@ -194,4 +198,5 @@ export interface StudentRecord {
   planType: AccessPlanType;
   expiresAtIso?: string;
   expiresAtLabel?: string;
+  createdAtMs?: number;
 }

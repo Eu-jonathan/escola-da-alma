@@ -31,8 +31,12 @@ import {
 import { BookCoverArt } from '../components/brand/BookCoverArt';
 import { ResolvedImage } from '../components/common/ResolvedImage';
 import { useApp } from '../context/AppContext';
-import { buildInviteLink, formatBirthDateMask } from '../services/authService';
-import { isLocalMediaUri, mediaStorageService } from '../services/mediaStorageService';
+import {
+  buildInviteLink,
+  formatBirthDateMask,
+  toYoutubeNoCookieEmbed,
+} from '../services/authService';
+import { mediaStorageService } from '../services/mediaStorageService';
 import {
   AccessPlanType,
   BookCoverTheme,
@@ -145,7 +149,7 @@ export const AdminPage: React.FC = () => {
     showToast('Reflexão do Dia publicada! Todas as alunas já veem na página inicial.');
   };
 
-  // --- UPLOAD DE ARQUIVOS DIRETO DO DISPOSITIVO ---
+  // --- UPLOAD DE CAPAS E PDFS PARA O FIREBASE STORAGE ---
   const handleCourseCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -154,43 +158,11 @@ export const AdminPage: React.FC = () => {
       const uploaded = await mediaStorageService.uploadFile(file, 'covers');
       setCourseCoverUrl(uploaded.uri);
       setCourseCoverFileName(`${uploaded.fileName} (${uploaded.sizeLabel})`);
-      showToast('Imagem de capa enviada do seu dispositivo.');
-    } finally {
-      setUploadingKey(null);
-    }
-  };
-
-  const handleLessonVideoUpload = async (
-    mIdx: number,
-    lIdx: number,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const key = `video-${mIdx}-${lIdx}`;
-    setUploadingKey(key);
-    try {
-      const uploaded = await mediaStorageService.uploadFile(file, 'videos');
-      setCourseModules((prev) =>
-        prev.map((mod, mi) =>
-          mi === mIdx
-            ? {
-                ...mod,
-                lessons: mod.lessons.map((les, li) =>
-                  li === lIdx
-                    ? {
-                        ...les,
-                        videoUrl: uploaded.uri,
-                        videoSource: 'device',
-                        videoFileName: `${uploaded.fileName} (${uploaded.sizeLabel})`,
-                      }
-                    : les
-                ),
-              }
-            : mod
-        )
+      showToast('Imagem de capa enviada com segurança.');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Não foi possível enviar a imagem de capa.'
       );
-      showToast(`Vídeo "${uploaded.fileName}" carregado do seu dispositivo!`);
     } finally {
       setUploadingKey(null);
     }
@@ -205,7 +177,11 @@ export const AdminPage: React.FC = () => {
       setBookCoverUrl(uploaded.uri);
       setBookCoverFileName(`${uploaded.fileName} (${uploaded.sizeLabel})`);
       setBookTheme('custom');
-      showToast('Capa do livro enviada do seu dispositivo.');
+      showToast('Capa do livro enviada com segurança.');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Não foi possível enviar a capa do livro.'
+      );
     } finally {
       setUploadingKey(null);
     }
@@ -219,7 +195,11 @@ export const AdminPage: React.FC = () => {
       const uploaded = await mediaStorageService.uploadFile(file, 'books');
       setBookFileUrl(uploaded.uri);
       setBookPdfFileName(`${uploaded.fileName} (${uploaded.sizeLabel})`);
-      showToast(`PDF "${uploaded.fileName}" anexado com sucesso!`);
+      showToast(`PDF "${uploaded.fileName}" enviado com sucesso!`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Não foi possível enviar o arquivo PDF.'
+      );
     } finally {
       setUploadingKey(null);
     }
@@ -244,8 +224,7 @@ export const AdminPage: React.FC = () => {
             title: 'Aula 1 — Boas-vindas e orientação inicial',
             duration: '15 min',
             videoUrl: '',
-            videoSource: 'device',
-            videoFileName: '',
+            videoSource: 'external',
             summary: 'Introdução serena aos objetivos terapêuticos deste módulo.',
             materials: [],
           },
@@ -279,7 +258,7 @@ export const AdminPage: React.FC = () => {
             title: 'Nova Aula',
             duration: '14 min',
             videoUrl: '',
-            videoSource: 'device',
+            videoSource: 'external',
             summary: 'Resumo acolhedor do conteúdo trabalhado nesta aula.',
             materials: [],
           },
@@ -301,7 +280,7 @@ export const AdminPage: React.FC = () => {
                   title: `Aula ${m.lessons.length + 1} — Novo tema`,
                   duration: '16 min',
                   videoUrl: '',
-                  videoSource: 'device',
+                  videoSource: 'external',
                   summary: 'Descrição breve e acolhedora da aula.',
                   materials: [],
                 },
@@ -334,7 +313,8 @@ export const AdminPage: React.FC = () => {
         ...m,
         lessons: m.lessons.map((l) => ({
           ...l,
-          videoUrl: l.videoUrl || 'https://www.youtube.com/embed/inpok4MKVLM',
+          videoUrl: toYoutubeNoCookieEmbed(l.videoUrl),
+          videoSource: 'external',
         })),
       })),
     };
@@ -1300,9 +1280,6 @@ export const AdminPage: React.FC = () => {
 
                     <div className="space-y-2.5 pl-2 border-l-2 border-terracotta/30">
                       {mod.lessons.map((lesson, lIdx) => {
-                        const upKey = `video-${mIdx}-${lIdx}`;
-                        const hasLocalVideo = isLocalMediaUri(lesson.videoUrl);
-
                         return (
                           <div
                             key={lesson.id}
@@ -1381,40 +1358,39 @@ export const AdminPage: React.FC = () => {
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                              <label className="cursor-pointer inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-terracotta-soft/75 hover:bg-terracotta hover:text-white text-graphite text-xs font-medium transition-colors">
-                                <Video className="w-3.5 h-3.5" />
-                                <span>
-                                  {uploadingKey === upKey
-                                    ? 'Enviando vídeo...'
-                                    : hasLocalVideo
-                                    ? 'Trocar vídeo do aparelho'
-                                    : 'Enviar vídeo do aparelho (.mp4, .mov, .webm)'}
-                                </span>
+                            <div className="space-y-1 pt-0.5">
+                              <div className="flex items-center gap-2">
+                                <Video className="w-3.5 h-3.5 text-terracotta shrink-0" />
                                 <input
-                                  type="file"
-                                  accept="video/*"
+                                  type="url"
+                                  value={lesson.videoUrl}
                                   onChange={(e) =>
-                                    handleLessonVideoUpload(mIdx, lIdx, e)
+                                    setCourseModules((prev) =>
+                                      prev.map((item, idx) =>
+                                        idx === mIdx
+                                          ? {
+                                              ...item,
+                                              lessons: item.lessons.map((les, li) =>
+                                                li === lIdx
+                                                  ? {
+                                                      ...les,
+                                                      videoUrl: e.target.value,
+                                                      videoSource: 'external',
+                                                    }
+                                                  : les
+                                              ),
+                                            }
+                                          : item
+                                      )
+                                    )
                                   }
-                                  className="hidden"
+                                  placeholder="Link do YouTube (Não listado) — ex.: https://youtu.be/..."
+                                  className="flex-1 px-3 py-2 rounded-lg bg-linen border border-sand text-xs text-graphite focus:outline-none focus:border-sage"
                                 />
-                              </label>
-
-                              {lesson.videoFileName ? (
-                                <span className="text-[11px] text-sage font-medium inline-flex items-center gap-1">
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  {lesson.videoFileName}
-                                </span>
-                              ) : lesson.videoUrl ? (
-                                <span className="text-[11px] text-graphite-soft">
-                                  Vídeo padrão configurado
-                                </span>
-                              ) : (
-                                <span className="text-[11px] text-graphite-soft">
-                                  Selecione um arquivo de vídeo no seu aparelho
-                                </span>
-                              )}
+                              </div>
+                              <p className="text-[10.5px] text-graphite-soft pl-5">
+                                Convertido automaticamente para player privado (<code>youtube-nocookie.com</code>).
+                              </p>
                             </div>
                           </div>
                         );
@@ -1487,7 +1463,7 @@ export const AdminPage: React.FC = () => {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-linen hover:bg-sand/60 border border-sand text-xs font-medium text-graphite transition-colors"
                     >
                       <Edit3 className="w-3.5 h-3.5 text-sage" />
-                      <span>Editar / Enviar vídeos</span>
+                      <span>Editar / Links YouTube</span>
                     </button>
                     {courses.length > 1 && (
                       <button
