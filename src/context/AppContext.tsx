@@ -72,6 +72,7 @@ interface AppContextValue {
 
   // Autenticação
   loginWithEmail: (email: string, password: string) => Promise<LoginAttemptResult>;
+  loginWithGoogle: () => Promise<LoginAttemptResult>;
   sendPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => void;
 
@@ -396,6 +397,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
     const result = await authService.loginWithEmail(email, password);
+    if (result.ok) {
+      setUser(result.session);
+      setActiveTabState(result.session.role === 'admin' ? 'admin' : 'inicio');
+    }
+    return result;
+  }, []);
+
+  const loginWithGoogle = useCallback(async () => {
+    const result = await authService.loginWithGoogle();
     if (result.ok) {
       setUser(result.session);
       setActiveTabState(result.session.role === 'admin' ? 'admin' : 'inicio');
@@ -786,6 +796,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       isCourseUnlocked,
       isBookUnlocked,
       loginWithEmail,
+      loginWithGoogle,
       sendPasswordReset,
       logout,
       categories,
@@ -841,6 +852,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       isCourseUnlocked,
       isBookUnlocked,
       loginWithEmail,
+      loginWithGoogle,
       sendPasswordReset,
       logout,
       categories,

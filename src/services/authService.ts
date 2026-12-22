@@ -1,7 +1,9 @@
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   User,
 } from 'firebase/auth';
@@ -80,6 +82,122 @@ function saveCachedSession(session: UserSession): void {
   }
 }
 
+async function finalizeAuthenticatedUser(
+  fbUser: User,
+  fallbackEmail: string,
+  providerLabel: 'email' | 'google'
+): Promise<LoginAttemptResult> {
+  if (!firebaseAuth || !firestoreDb) {
+    return {
+      ok: false,
+      reason: 'server_error',
+      message: 'Serviço de autenticação indisponível no momento.',
+    };
+  }
+
+  const tokenResult = await fbUser.getIdTokenResult();
+  let isAdmin =
+    tokenResult.claims.admin === true || tokenResult.claims.role === 'admin';
+
+  if (!isAdmin) {
+    try {
+      const verifyRes = await fetch('/api/auth/verify-admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenResult.token}`,
+        },
+      });
+      if (verifyRes.ok) {
+        const verifyData = (await verifyRes.json()) as {
+          ok?: boolean;
+          claimsUpdated?: boolean;
+        };
+        if (verifyData.ok) {
+          if (verifyData.claimsUpdated) {
+            await fbUser.getIdToken(true);
+          }
+          isAdmin = true;
+        }
+      }
+    } catch {
+      // Segue como verificação de aluna
+    }
+  }
+
+  if (isAdmin) {
+    const displayName = fbUser.displayName || 'Dra. Fernanda Machado';
+    const session: UserSession = {
+      id: fbUser.uid,
+      name: displayName,
+      firstName:
+        displayName.replace(/^Dra\.\s*/i, '').split(' ')[0] || 'Fernanda',
+      email: fbUser.email || fallbackEmail,
+      role: 'admin',
+      avatarUrl: fbUser.photoURL || undefined,
+      joinedAt: 'Fundadora • Psicóloga TCC',
+      bio: 'Psicóloga clínica especialista em Terapia Cognitivo-Comportamental (TCC) voltada ao acolhimento de mulheres.',
+      allBooksUnlocked: true,
+    };
+    saveCachedSession(session);
+    return { ok: true, session };
+  }
+
+  // Trava de segurança obrigatória: verifica documento em `students/{uid}`
+  const studentRef = doc(
+    firestoreDb,
+    FIRESTORE_COLLECTIONS.STUDENTS,
+    fbUser.uid
+  );
+  const snap = await getDoc(studentRef);
+
+  if (!snap.exists()) {
+    await signOut(firebaseAuth);
+    return {
+      ok: false,
+      reason: 'not_registered',
+      message:
+        'Este e-mail ainda não tem acesso liberado na Escola da Alma. Fale com a Dra. Fernanda para liberar seu curso.',
+    };
+  }
+
+  const student = snap.data() as StudentRecord;
+  if (student.status !== 'active') {
+    await signOut(firebaseAuth);
+    return {
+      ok: false,
+      reason: 'paused',
+      message:
+        providerLabel === 'google'
+          ? 'Este e-mail ainda não tem acesso liberado na Escola da Alma. Fale com a Dra. Fernanda para liberar seu curso.'
+          : 'Seu acesso encontra-se temporariamente pausado. Entre em contato com a Dra. Fernanda para reativar.',
+    };
+  }
+
+  const studentName = student.name || fbUser.displayName || 'Aluna';
+  const session: UserSession = {
+    id: fbUser.uid,
+    name: studentName,
+    firstName: studentName.trim().split(' ')[0] || 'Aluna',
+    email: student.email || fbUser.email || fallbackEmail,
+    role: 'student',
+    avatarUrl: fbUser.photoURL || undefined,
+    joinedAt: student.joinedAt
+      ? `Acesso criado em ${student.joinedAt}`
+      : 'Aluna Escola da Alma',
+    bio: 'Em processo gentil de autoconhecimento, fortalecimento da autoestima e construção de limites seguros.',
+    planType: student.planType,
+    expiresAtLabel: student.expiresAtLabel,
+    status: student.status,
+    unlockedCourseIds: student.unlockedCourseIds ?? [],
+    unlockedBookIds: student.unlockedBookIds ?? [],
+    allBooksUnlocked: Boolean(student.allBooksUnlocked),
+  };
+
+  saveCachedSession(session);
+  return { ok: true, session };
+}
+
 export const authService = {
   getCurrentUser(): UserSession | null {
     try {
@@ -96,6 +214,57 @@ export const authService = {
       return () => {};
     }
     return onAuthStateChanged(firebaseAuth, callback);
+  },
+
+  /**
+   * Login com Google em 1 clique — exclusivo para Admin ou alunas já cadastradas e ativas.
+   */
+  async loginWithGoogle(): Promise<LoginAttemptResult> {
+    if (!isFirebaseConfigured() || !firebaseAuth || !firestoreDb) {
+      return {
+        ok: false,
+        reason: 'server_error',
+        message:
+          'Autenticação em nuvem não configurada. Verifique as variáveis VITE_FIREBASE_*.',
+      };
+    }
+
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(firebaseAuth, provider);
+      return await finalizeAuthenticatedUser(
+        cred.user,
+        cred.user.email || '',
+        'google'
+      );
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return {
+          ok: false,
+          reason: 'invalid_credentials',
+          message: 'Janela de login do Google fechada antes de concluir.',
+        };
+      }
+      if (code === 'auth/popup-blocked') {
+        return {
+          ok: false,
+          reason: 'server_error',
+          message:
+            'O navegador bloqueou a janela do Google. Permita pop-ups para este site ou entre com e-mail e senha.',
+        };
+      }
+      return {
+        ok: false,
+        reason: 'invalid_credentials',
+        message:
+          'Não foi possível entrar com o Google agora. Tente novamente ou use e-mail e senha.',
+      };
+    }
   },
 
   /**
@@ -117,106 +286,7 @@ export const authService = {
         email.trim(),
         password
       );
-      const tokenResult = await cred.user.getIdTokenResult();
-      let isAdmin =
-        tokenResult.claims.admin === true || tokenResult.claims.role === 'admin';
-
-      // Caso o usuário ainda não tenha o claim de Admin carimbado, verifica silenciosamente se é a Dra. Fernanda
-      if (!isAdmin) {
-        try {
-          const verifyRes = await fetch('/api/auth/verify-admin', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${tokenResult.token}`,
-            },
-          });
-          if (verifyRes.ok) {
-            const verifyData = (await verifyRes.json()) as {
-              ok?: boolean;
-              claimsUpdated?: boolean;
-            };
-            if (verifyData.ok) {
-              if (verifyData.claimsUpdated) {
-                await cred.user.getIdToken(true);
-              }
-              isAdmin = true;
-            }
-          }
-        } catch {
-          // Segue como verificação de aluna
-        }
-      }
-
-      if (isAdmin) {
-        const displayName = cred.user.displayName || 'Dra. Fernanda Machado';
-        const session: UserSession = {
-          id: cred.user.uid,
-          name: displayName,
-          firstName:
-            displayName.replace(/^Dra\.\s*/i, '').split(' ')[0] || 'Fernanda',
-          email: cred.user.email || email.trim(),
-          role: 'admin',
-          avatarUrl: cred.user.photoURL || undefined,
-          joinedAt: 'Fundadora • Psicóloga TCC',
-          bio: 'Psicóloga clínica especialista em Terapia Cognitivo-Comportamental (TCC) voltada ao acolhimento de mulheres.',
-          allBooksUnlocked: true,
-        };
-        saveCachedSession(session);
-        return { ok: true, session };
-      }
-
-      // Aluna: lê somente o próprio documento `students/{uid}` (protegido pelo firestore.rules)
-      const studentRef = doc(
-        firestoreDb,
-        FIRESTORE_COLLECTIONS.STUDENTS,
-        cred.user.uid
-      );
-      const snap = await getDoc(studentRef);
-
-      if (!snap.exists()) {
-        await signOut(firebaseAuth);
-        return {
-          ok: false,
-          reason: 'not_registered',
-          message:
-            'Esta conta ainda não está vinculada a uma matrícula ativa na Escola da Alma. Fale com a Dra. Fernanda.',
-        };
-      }
-
-      const student = snap.data() as StudentRecord;
-      if (student.status !== 'active') {
-        await signOut(firebaseAuth);
-        return {
-          ok: false,
-          reason: 'paused',
-          message:
-            'Seu acesso encontra-se temporariamente pausado. Entre em contato com a Dra. Fernanda para reativar.',
-        };
-      }
-
-      const studentName = student.name || cred.user.displayName || 'Aluna';
-      const session: UserSession = {
-        id: cred.user.uid,
-        name: studentName,
-        firstName: studentName.trim().split(' ')[0] || 'Aluna',
-        email: student.email || cred.user.email || email.trim(),
-        role: 'student',
-        avatarUrl: cred.user.photoURL || undefined,
-        joinedAt: student.joinedAt
-          ? `Acesso criado em ${student.joinedAt}`
-          : 'Aluna Escola da Alma',
-        bio: 'Em processo gentil de autoconhecimento, fortalecimento da autoestima e construção de limites seguros.',
-        planType: student.planType,
-        expiresAtLabel: student.expiresAtLabel,
-        status: student.status,
-        unlockedCourseIds: student.unlockedCourseIds ?? [],
-        unlockedBookIds: student.unlockedBookIds ?? [],
-        allBooksUnlocked: Boolean(student.allBooksUnlocked),
-      };
-
-      saveCachedSession(session);
-      return { ok: true, session };
+      return await finalizeAuthenticatedUser(cred.user, email.trim(), 'email');
     } catch {
       return {
         ok: false,

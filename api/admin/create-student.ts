@@ -296,7 +296,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .doc(uid)
       .set(studentDoc, { merge: true });
 
-    const setupLink = await adminAuth.generatePasswordResetLink(email);
+    const rawResetLink = await adminAuth.generatePasswordResetLink(email);
+
+    let oobCode = '';
+    try {
+      const parsed = new URL(rawResetLink);
+      oobCode = parsed.searchParams.get('oobCode') || '';
+    } catch {
+      oobCode = '';
+    }
+
+    const headerOrigin =
+      typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const forwardedProto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : 'https';
+    const hostHeader =
+      typeof req.headers.host === 'string' ? req.headers.host : '';
+    const fallbackOrigin = hostHeader
+      ? `${forwardedProto}://${hostHeader}`
+      : 'https://escola-da-alma-fernanda.vercel.app';
+    const appUrl = (
+      process.env.APP_URL ||
+      headerOrigin ||
+      fallbackOrigin
+    ).replace(/\/+$/, '');
+
+    const setupLink = oobCode
+      ? `${appUrl}/definir-senha?oobCode=${encodeURIComponent(oobCode)}&mode=firstAccess`
+      : rawResetLink;
 
     let emailSent = false;
     let emailError: string | undefined;

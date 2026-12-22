@@ -13,3 +13,6 @@ ui-debug.log*
 *firebase-adminsdk*.json
 *service-account*.json
 *serviceAccount*.json
+
+.vercel
+.env*
