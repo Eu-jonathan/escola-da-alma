@@ -297,7 +297,8 @@ export const authService = {
   },
 
   /**
-   * Envia o e-mail nativo do Firebase Authentication para redefinição/criação de senha.
+   * Envia o e-mail de redefinição de senha via rota própria (`/api/auth/forgot-password`)
+   * apontando para `/definir-senha` (quando Resend está ativo), com fallback gracioso para o envio nativo do Firebase.
    */
   async sendPasswordReset(email: string): Promise<{ ok: boolean; message: string }> {
     const cleanEmail = email.trim().toLowerCase();
@@ -307,6 +308,33 @@ export const authService = {
         message: 'Informe um e-mail válido para receber o link de redefinição.',
       };
     }
+
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          emailSent?: boolean;
+          useNativeFallback?: boolean;
+          message?: string;
+        };
+        if (data.ok && data.emailSent && !data.useNativeFallback) {
+          return {
+            ok: true,
+            message:
+              data.message ||
+              'Se este e-mail estiver cadastrado, enviamos um link para criar sua nova senha.',
+          };
+        }
+      }
+    } catch {
+      // Fallback para o envio nativo do Firebase Auth
+    }
+
     if (!isFirebaseConfigured() || !firebaseAuth) {
       return {
         ok: false,
