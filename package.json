@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@vercel/blob": "^3.0.1",
     "firebase": "^13.5.1",
     "firebase-admin": "^13.10.0",
     "lucide-react": "^0.468.0",

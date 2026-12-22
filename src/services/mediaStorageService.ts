@@ -1,14 +1,16 @@
-import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
-import { firebaseStorage, isFirebaseConfigured } from './firebaseConfig';
+import { upload } from '@vercel/blob/client';
+import { firebaseAuth, isFirebaseConfigured } from './firebaseConfig';
 
 /**
- * Serviço de Armazenamento de Mídia em Nuvem (Firebase Storage).
+ * Serviço de Armazenamento de Mídia em Nuvem (Vercel Blob).
  *
  * Aceita ESTRITAMENTE:
  * - Imagens de capa (`covers`): JPEG, PNG, WebP ou GIF até 5 MB
  * - Livros/apostilas (`books`): PDF até 25 MB
  *
- * Vídeos de aulas NÃO são enviados ao Storage (utilizam links não listados do YouTube).
+ * O upload ocorre direto do navegador para o Vercel Blob usando um token temporário
+ * emitido por `/api/blob/upload` (restrito à Psicóloga Administradora autenticada no Firebase).
+ * Vídeos de aulas NÃO são enviados ao Blob (utilizam links não listados do YouTube).
  */
 
 export type AllowedMediaFolder = 'covers' | 'books';
@@ -69,7 +71,7 @@ export const mediaStorageService = {
   ): Promise<{ uri: string; fileName: string; sizeLabel: string }> {
     validateMediaFile(file, folder);
 
-    if (!isFirebaseConfigured() || !firebaseStorage) {
+    if (!isFirebaseConfigured() || !firebaseAuth?.currentUser) {
       if (import.meta.env.DEV) {
         onProgress?.(100);
         const devUrl = URL.createObjectURL(file);
@@ -80,45 +82,32 @@ export const mediaStorageService = {
         };
       }
       throw new Error(
-        'Firebase Storage não está configurado. Verifique as variáveis VITE_FIREBASE_*.'
+        'Faça login novamente como Administradora para enviar arquivos.'
       );
     }
 
+    const idToken = await firebaseAuth.currentUser.getIdToken();
     const safeName = sanitizeFileName(file.name);
-    const storagePath = `${folder}/${Date.now()}-${safeName}`;
-    const storageRef = ref(firebaseStorage, storagePath);
+    const pathname = `${folder}/${Date.now()}-${safeName}`;
 
-    const downloadUrl = await new Promise<string>((resolve, reject) => {
-      const task = uploadBytesResumable(storageRef, file, {
-        contentType:
-          folder === 'books' ? 'application/pdf' : file.type || 'image/jpeg',
-      });
-
-      task.on(
-        'state_changed',
-        (snapshot) => {
-          if (snapshot.totalBytes > 0) {
-            const pct = Math.round(
-              (snapshot.bytesTransferred / snapshot.totalBytes) * 100
-            );
-            onProgress?.(pct);
-          }
-        },
-        (error) => reject(error),
-        async () => {
-          try {
-            const url = await getDownloadURL(task.snapshot.ref);
-            resolve(url);
-          } catch (err) {
-            reject(err);
-          }
+    const blob = await upload(pathname, file, {
+      access: 'public',
+      handleUploadUrl: '/api/blob/upload',
+      contentType:
+        folder === 'books' ? 'application/pdf' : file.type || 'image/jpeg',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      onUploadProgress: (event) => {
+        if (onProgress && event.total > 0) {
+          onProgress(Math.round((event.loaded / event.total) * 100));
         }
-      );
+      },
     });
 
     onProgress?.(100);
     return {
-      uri: downloadUrl,
+      uri: blob.url,
       fileName: file.name,
       sizeLabel: formatFileSize(file.size),
     };
