@@ -7,17 +7,27 @@ import {
   Download,
   FileText,
   Heart,
+  Lock,
+  MessageCircle,
   Sparkles,
   Type,
+  X,
 } from 'lucide-react';
 import { BookCoverArt } from '../components/brand/BookCoverArt';
 import { useApp } from '../context/AppContext';
-import { useResolvedMedia } from '../hooks/useResolvedMedia';
-import { isLocalMediaUri, mediaStorageService } from '../services/mediaStorageService';
 import { DigitalBook } from '../types';
+
+function buildBookWhatsappUrl(bookTitle: string): string {
+  const phone = (import.meta.env.VITE_WHATSAPP_NUMBER ?? '').replace(/\D/g, '');
+  const text = encodeURIComponent(
+    `Olá, Dra. Fernanda! Gostaria de liberar o livro "${bookTitle}" na Escola da Alma.`
+  );
+  return phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
+}
 
 export const BooksPage: React.FC = () => {
   const {
+    user,
     books,
     progress,
     selectedBookReaderId,
@@ -29,38 +39,29 @@ export const BooksPage: React.FC = () => {
 
   const [fontScale, setFontScale] = useState<'normal' | 'large'>('normal');
   const [viewEmbeddedPdf, setViewEmbeddedPdf] = useState(false);
+  const [lockedBookModal, setLockedBookModal] = useState<DigitalBook | null>(null);
+
+  const isBookUnlocked = (bookId: string): boolean => {
+    if (!user) return false;
+    if (user.role === 'admin' || user.allBooksUnlocked) return true;
+    return Boolean(user.unlockedBookIds?.includes(bookId));
+  };
 
   const activeBook = books.find((b) => b.id === selectedBookReaderId);
-  const resolvedActivePdfUrl = useResolvedMedia(
-    activeBook && isLocalMediaUri(activeBook.fileUrl) ? activeBook.fileUrl : undefined
-  );
+  const currentChapterIdx =
+    activeBook && activeBook.chapters.length > 0
+      ? Math.min(
+          activeBook.chapters.length - 1,
+          Math.max(0, progress.bookBookmarks[activeBook.id] ?? 0)
+        )
+      : 0;
 
-  const currentChapterIdx = activeBook
-    ? Math.min(
-        activeBook.chapters.length - 1,
-        Math.max(0, progress.bookBookmarks[activeBook.id] ?? 0)
-      )
-    : 0;
-
-  const handleDownloadBookPdf = async (book: DigitalBook) => {
-    // Caso a Fernanda tenha enviado o arquivo PDF direto do dispositivo dela
-    if (isLocalMediaUri(book.fileUrl)) {
-      const blobUrl = await mediaStorageService.resolveMediaUrl(book.fileUrl);
-      if (blobUrl) {
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        link.download = book.pdfFileName || `${book.title}.pdf`;
-        link.click();
-        return;
-      }
-    }
-
+  const handleDownloadBookPdf = (book: DigitalBook) => {
     if (book.fileUrl && book.fileUrl.startsWith('http')) {
       window.open(book.fileUrl, '_blank', 'noopener,noreferrer');
       return;
     }
 
-    // Gera versão editorial limpa para impressão / Salvar como PDF
     const printableHtml = `<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -99,10 +100,11 @@ export const BooksPage: React.FC = () => {
     }
   };
 
-  // VISUALIZADOR INTERNO DE LEITURA CONFORTÁVEL (#FAF7F2)
-  if (activeBook) {
+  if (activeBook && isBookUnlocked(activeBook.id)) {
     const chapter = activeBook.chapters[currentChapterIdx];
-    const hasUploadedPdf = isLocalMediaUri(activeBook.fileUrl);
+    const hasUploadedPdf = Boolean(
+      activeBook.fileUrl && activeBook.fileUrl.startsWith('http')
+    );
 
     return (
       <div className="max-w-3xl mx-auto bg-linen min-h-[75vh] space-y-6">
@@ -156,11 +158,10 @@ export const BooksPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Visualizador de PDF enviado do dispositivo */}
-        {hasUploadedPdf && viewEmbeddedPdf && resolvedActivePdfUrl ? (
+        {hasUploadedPdf && viewEmbeddedPdf ? (
           <div className="bg-white rounded-card border border-sand overflow-hidden shadow-soft">
             <iframe
-              src={resolvedActivePdfUrl}
+              src={activeBook.fileUrl}
               title={activeBook.title}
               className="w-full h-[75vh]"
             />
@@ -184,21 +185,23 @@ export const BooksPage: React.FC = () => {
                 </h1>
                 <p className="text-xs text-graphite-muted mt-1">{activeBook.subtitle}</p>
 
-                <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-1.5">
-                  {activeBook.chapters.map((ch, idx) => (
-                    <button
-                      key={ch.id}
-                      onClick={() => setBookBookmark(activeBook.id, idx)}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-                        idx === currentChapterIdx
-                          ? 'bg-terracotta text-white'
-                          : 'bg-sand/70 text-graphite-muted hover:bg-sand'
-                      }`}
-                    >
-                      Cap. {idx + 1}
-                    </button>
-                  ))}
-                </div>
+                {activeBook.chapters.length > 0 && (
+                  <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-1.5">
+                    {activeBook.chapters.map((ch, idx) => (
+                      <button
+                        key={ch.id}
+                        onClick={() => setBookBookmark(activeBook.id, idx)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                          idx === currentChapterIdx
+                            ? 'bg-terracotta text-white'
+                            : 'bg-sand/70 text-graphite-muted hover:bg-sand'
+                        }`}
+                      >
+                        Cap. {idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -266,7 +269,6 @@ export const BooksPage: React.FC = () => {
     );
   }
 
-  // GRADE DA BIBLIOTECA DIGITAL
   return (
     <div className="space-y-6">
       <header>
@@ -281,77 +283,156 @@ export const BooksPage: React.FC = () => {
         </p>
       </header>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {books.map((book) => {
-          const isFav = progress.favoriteBookIds.includes(book.id);
-          const savedChapter = progress.bookBookmarks[book.id];
+      {books.length === 0 ? (
+        <div className="bg-white rounded-card border border-sand p-10 text-center space-y-2 shadow-soft">
+          <BookOpen className="w-8 h-8 text-sage/60 mx-auto" />
+          <h2 className="font-serif text-xl text-graphite font-medium">
+            A Biblioteca está sendo preparada
+          </h2>
+          <p className="text-sm text-graphite-muted max-w-md mx-auto">
+            Em breve, os livros digitais e PDFs da Dra. Fernanda Machado estarão disponíveis aqui para leitura tranquila.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {books.map((book) => {
+            const isFav = progress.favoriteBookIds.includes(book.id);
+            const savedChapter = progress.bookBookmarks[book.id];
+            const unlocked = isBookUnlocked(book.id);
+            const hasPdf = Boolean(book.fileUrl && book.fileUrl.startsWith('http'));
 
-          return (
-            <article
-              key={book.id}
-              className="bg-white rounded-card border border-sand p-5 shadow-soft hover:shadow-warm transition-all flex flex-col justify-between gap-4"
-            >
-              <div className="flex gap-4">
-                <BookCoverArt
-                  title={book.title}
-                  author={book.author}
-                  theme={book.coverTheme}
-                  coverUrl={book.coverUrl}
-                  size="md"
-                />
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-[11px] uppercase tracking-wider text-sage font-semibold">
-                      {book.category}
-                    </span>
-                    <button
-                      onClick={() => toggleFavoriteBook(book.id)}
-                      aria-label="Favoritar livro"
-                      className="text-terracotta hover:scale-110 transition-transform"
-                    >
-                      <Heart className={`w-4 h-4 ${isFav ? 'fill-terracotta' : ''}`} />
-                    </button>
+            return (
+              <article
+                key={book.id}
+                className="bg-white rounded-card border border-sand p-5 shadow-soft hover:shadow-warm transition-all flex flex-col justify-between gap-4 relative"
+              >
+                <div className="flex gap-4">
+                  <div className="relative shrink-0">
+                    <BookCoverArt
+                      title={book.title}
+                      author={book.author}
+                      theme={book.coverTheme}
+                      coverUrl={book.coverUrl}
+                      size="md"
+                    />
+                    {!unlocked && (
+                      <span className="absolute top-2 right-2 w-7 h-7 rounded-full bg-graphite/75 text-linen flex items-center justify-center shadow-sm">
+                        <Lock className="w-3.5 h-3.5" />
+                      </span>
+                    )}
                   </div>
 
-                  <h2 className="font-serif text-lg sm:text-xl text-graphite font-medium leading-snug mt-1">
-                    {book.title}
-                  </h2>
-                  <p className="text-xs text-graphite-soft mt-1">
-                    Por {book.author} • {book.pages} páginas
-                  </p>
-                  <p className="text-xs text-graphite-muted mt-2.5 leading-relaxed line-clamp-3">
-                    {book.synopsis}
-                  </p>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[11px] uppercase tracking-wider text-sage font-semibold">
+                        {book.category}
+                      </span>
+                      {unlocked && (
+                        <button
+                          onClick={() => toggleFavoriteBook(book.id)}
+                          aria-label="Favoritar livro"
+                          className="text-terracotta hover:scale-110 transition-transform"
+                        >
+                          <Heart className={`w-4 h-4 ${isFav ? 'fill-terracotta' : ''}`} />
+                        </button>
+                      )}
+                    </div>
+
+                    <h2 className="font-serif text-lg sm:text-xl text-graphite font-medium leading-snug mt-1">
+                      {book.title}
+                    </h2>
+                    <p className="text-xs text-graphite-soft mt-1">
+                      Por {book.author} • {book.pages} páginas
+                    </p>
+                    <p className="text-xs text-graphite-muted mt-2.5 leading-relaxed line-clamp-3">
+                      {book.synopsis}
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              <div className="pt-3 border-t border-sand/70 flex items-center gap-2.5">
-                <button
-                  onClick={() => {
-                    setViewEmbeddedPdf(isLocalMediaUri(book.fileUrl));
-                    openBookReader(book.id);
-                  }}
-                  className="flex-1 py-2.5 px-4 rounded-editorial bg-terracotta hover:bg-terracotta-dark text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  <BookOpen className="w-4 h-4" />
-                  <span>
-                    {savedChapter !== undefined ? 'Continuar leitura' : 'Ler agora'}
-                  </span>
-                </button>
+                <div className="pt-3 border-t border-sand/70 flex items-center gap-2.5">
+                  {unlocked ? (
+                    <>
+                      <button
+                        onClick={() => {
+                          setViewEmbeddedPdf(hasPdf);
+                          openBookReader(book.id);
+                        }}
+                        className="flex-1 py-2.5 px-4 rounded-editorial bg-terracotta hover:bg-terracotta-dark text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <BookOpen className="w-4 h-4" />
+                        <span>
+                          {savedChapter !== undefined ? 'Continuar leitura' : 'Ler agora'}
+                        </span>
+                      </button>
 
-                <button
-                  onClick={() => handleDownloadBookPdf(book)}
-                  className="py-2.5 px-3.5 rounded-editorial bg-linen hover:bg-sand/70 text-graphite border border-sand-dark/60 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Download className="w-4 h-4 text-sage" />
-                  <span>Baixar PDF</span>
-                </button>
+                      <button
+                        onClick={() => handleDownloadBookPdf(book)}
+                        className="py-2.5 px-3.5 rounded-editorial bg-linen hover:bg-sand/70 text-graphite border border-sand-dark/60 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Download className="w-4 h-4 text-sage" />
+                        <span>Baixar PDF</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={() => setLockedBookModal(book)}
+                      className="flex-1 py-2.5 px-4 rounded-editorial bg-linen hover:bg-sand/70 text-graphite border border-sand-dark/70 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Lock className="w-4 h-4 text-terracotta" />
+                      <span>Solicitar liberação deste livro</span>
+                    </button>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {lockedBookModal && (
+        <div className="fixed inset-0 z-50 bg-graphite/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-linen rounded-card border border-sand shadow-warm p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-terracotta font-semibold">
+                  <Lock className="w-3.5 h-3.5" />
+                  Livro ainda não liberado
+                </span>
+                <h3 className="font-serif text-xl text-graphite font-medium mt-1">
+                  {lockedBookModal.title}
+                </h3>
               </div>
-            </article>
-          );
-        })}
-      </div>
+              <button
+                onClick={() => setLockedBookModal(null)}
+                className="p-1.5 rounded-lg text-graphite-soft hover:bg-sand/60"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-graphite-muted leading-relaxed">
+              {lockedBookModal.synopsis}
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+              <a
+                href={buildBookWhatsappUrl(lockedBookModal.title)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2.5 px-4 rounded-editorial bg-terracotta hover:bg-terracotta-dark text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Quero liberar este livro</span>
+              </a>
+              <button
+                onClick={() => setLockedBookModal(null)}
+                className="py-2.5 px-4 rounded-editorial bg-white border border-sand text-sm text-graphite-muted"
+              >
+                Agora não
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

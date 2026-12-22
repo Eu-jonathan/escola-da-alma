@@ -1,27 +1,27 @@
 import React, {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from 'react';
-import { INITIAL_DAILY_REFLECTION } from '../data/mockData';
 import {
   authService,
   computePlanExpiration,
-  generateAccessCode,
-  generateInviteToken,
   LoginAttemptResult,
-  normalizeBirthDate,
-  toYoutubeNoCookieEmbed,
 } from '../services/authService';
-import { dataService } from '../services/dataService';
-import { isFirebaseConfigured } from '../services/firebaseConfig';
+import {
+  dataService,
+  EMPTY_DAILY_REFLECTION,
+  EMPTY_PROGRESS,
+} from '../services/dataService';
 import {
   AccessPlanType,
   AppNotification,
   Course,
+  CourseCategory,
+  CourseLesson,
   DailyReflection,
   DigitalBook,
   NavTab,
@@ -33,241 +33,232 @@ import {
   UserSession,
 } from '../types';
 
-interface ActiveLessonSelection {
-  courseId: string;
-  moduleId?: string;
-  lessonId?: string;
-}
-
-export interface CreateMinimalStudentPayload {
-  name: string;
-  birthDate: string;
-  planType: AccessPlanType;
-}
-
-function nowFormattedLabel(): string {
-  const now = new Date();
-  const dateStr = now.toLocaleDateString('pt-BR', {
-    day: '2-digit',
-    month: 'short',
-  });
-  const timeStr = now.toLocaleTimeString('pt-BR', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-  return `${dateStr} • ${timeStr}`;
-}
-
-function truncateText(text: string, maxLen = 105): string {
-  const clean = text.trim().replace(/\s+/g, ' ');
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen).trimEnd()}...`;
-}
-
-function triggerBrowserNotificationIfAllowed(notif: AppNotification) {
-  if (
-    typeof window !== 'undefined' &&
-    'Notification' in window &&
-    Notification.permission === 'granted'
-  ) {
-    try {
-      new Notification(notif.title, {
-        body: notif.message,
-        icon: '/brand/icon-192.svg',
-      });
-    } catch {
-      // Silencioso em navegadores mobile que exigem SW registration
-    }
-  }
-}
-
 interface AppContextValue {
   user: UserSession | null;
+  authLoading: boolean;
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
-  courses: Course[];
-  books: DigitalBook[];
-  progress: StudentProgressState;
-  journalEntries: TccJournalEntry[];
-  students: StudentRecord[];
-  freeNotes: StudentFreeNote[];
-  dailyReflection: DailyReflection;
+
+  // Navegação profunda (Player de Curso / Leitor de Livro)
+  selectedCourseId: string | null;
+  selectedLessonId: string | null;
+  openCoursePlayer: (courseId: string, lessonId?: string) => void;
+  closeCoursePlayer: () => void;
+
+  selectedBookReaderId: string | null;
+  openBookReader: (bookId: string) => void;
+  closeBookReader: () => void;
+
+  // Modal de Anotação Livre / Expressão Emocional
+  isNotebookOpen: boolean;
+  isNotebookModalOpen: boolean;
+  openNotebookModal: () => void;
+  closeNotebookModal: () => void;
+
+  // Sistema de Notificações
   notifications: AppNotification[];
   myNotifications: AppNotification[];
   unreadNotificationsCount: number;
   liveToastNotification: AppNotification | null;
   dismissLiveToast: () => void;
-  markNotificationAsRead: (notificationId: string) => void;
+  markNotificationAsRead: (notifId: string) => void;
+  markAllNotificationsAsRead: () => void;
   markAllMyNotificationsAsRead: () => void;
   openNotificationTarget: (notif: AppNotification) => void;
-  isNotebookModalOpen: boolean;
-  openNotebookModal: () => void;
-  closeNotebookModal: () => void;
-  selectedCourseView: ActiveLessonSelection | null;
-  openCoursePlayer: (courseId: string, moduleId?: string, lessonId?: string) => void;
-  closeCoursePlayer: () => void;
-  selectedBookReaderId: string | null;
-  openBookReader: (bookId: string) => void;
-  closeBookReader: () => void;
-  attemptCodeLogin: (params: {
-    accessCode: string;
-    confirmName?: string;
-    confirmBirthDate?: string;
-    inviteToken?: string | null;
-    termsAccepted?: boolean;
-  }) => Promise<LoginAttemptResult>;
-  loginAsStudentDemo: () => void;
-  loginAsAdmin: (email?: string, password?: string) => Promise<LoginAttemptResult>;
+
+  // Permissões de acesso
+  isCourseUnlocked: (courseId: string) => boolean;
+  isBookUnlocked: (bookId: string) => boolean;
+
+  // Autenticação
+  loginWithEmail: (email: string, password: string) => Promise<LoginAttemptResult>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => void;
-  toggleLessonComplete: (courseId: string, moduleId: string, lessonId: string) => void;
-  markLastWatched: (courseId: string, moduleId: string, lessonId: string) => void;
+
+  // Dados da plataforma
+  categories: CourseCategory[];
+  courses: Course[];
+  books: DigitalBook[];
+  students: StudentRecord[];
+  progress: StudentProgressState;
+  freeNotes: StudentFreeNote[];
+  dailyReflection: DailyReflection;
+  journalEntries: TccJournalEntry[];
+
+  // Progresso da Aluna
+  toggleLessonComplete: (lessonId: string) => void;
   toggleFavoriteCourse: (courseId: string) => void;
   toggleFavoriteBook: (bookId: string) => void;
+  setLastWatched: (courseId: string, moduleId: string, lessonId: string) => void;
   setBookBookmark: (bookId: string, chapterIndex: number) => void;
+  getCourseProgress: (course: Course) => {
+    completed: number;
+    total: number;
+    percent: number;
+  };
+
+  // Anotações Livres & Ocorrências
   addFreeNote: (feeling: string, text: string) => void;
   deleteFreeNote: (noteId: string) => void;
   toggleFreeNoteReviewed: (noteId: string) => void;
+
+  // Reflexão do Dia
   updateDailyReflection: (title: string, message: string) => void;
+
+  // Diário Prático TCC (privado no dispositivo)
   addJournalEntry: (entry: Omit<TccJournalEntry, 'id' | 'createdAt'>) => void;
-  deleteJournalEntry: (id: string) => void;
-  upsertCourse: (course: Course) => void;
-  deleteCourse: (courseId: string) => void;
-  upsertBook: (book: DigitalBook) => void;
-  deleteBook: (bookId: string) => void;
-  createStudentInvite: (payload: CreateMinimalStudentPayload) => StudentRecord;
-  regenerateStudentCode: (studentId: string) => StudentRecord | undefined;
+  deleteJournalEntry: (entryId: string) => void;
+
+  // Ações Admin
+  upsertCategory: (category: CourseCategory) => Promise<void>;
+  deleteCategory: (categoryId: string) => Promise<void>;
+  saveCourseWithLessons: (course: Course, lessons: CourseLesson[]) => Promise<void>;
+  deleteCourse: (courseId: string) => Promise<void>;
+  upsertBook: (book: DigitalBook) => Promise<void>;
+  deleteBook: (bookId: string) => Promise<void>;
+  createStudent: (payload: {
+    name: string;
+    email: string;
+    planType: AccessPlanType;
+    unlockedCourseIds: string[];
+    unlockedBookIds: string[];
+    allBooksUnlocked: boolean;
+  }) => Promise<{
+    ok: boolean;
+    message?: string;
+    student?: StudentRecord;
+    setupLink?: string;
+    emailSent?: boolean;
+    emailError?: string;
+  }>;
   updateStudentAccess: (
     studentId: string,
     status: StudentAccessStatus,
-    planType: AccessPlanType
-  ) => void;
-  deleteStudent: (studentId: string) => void;
-  getCourseStats: (
-    courseId: string
-  ) => { totalLessons: number; completedLessons: number; percent: number };
+    planType?: AccessPlanType
+  ) => Promise<void>;
+  updateStudentPermissions: (
+    studentId: string,
+    perms: {
+      unlockedCourseIds: string[];
+      unlockedBookIds: string[];
+      allBooksUnlocked: boolean;
+    }
+  ) => Promise<void>;
+  deleteStudent: (studentId: string) => Promise<void>;
 }
 
-const EMPTY_PROGRESS: StudentProgressState = {
-  completedLessonIds: [],
-  favoriteCourseIds: [],
-  favoriteBookIds: [],
-  lastWatched: {
-    courseId: '',
-    moduleId: '',
-    lessonId: '',
-    partialOffset: 0,
-  },
-  bookBookmarks: {},
-};
+const AppContext = createContext<AppContextValue | null>(null);
 
-const AppContext = createContext<AppContextValue | undefined>(undefined);
-
-export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const hasInviteParamInUrl =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).has('convite');
-
-  const [user, setUser] = useState<UserSession | null>(() => {
-    if (hasInviteParamInUrl) {
-      void authService.logout();
-      return null;
-    }
-    return authService.getCurrentUser();
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
+  const [user, setUser] = useState<UserSession | null>(() =>
+    authService.getCurrentUser()
+  );
+  const [authLoading, setAuthLoading] = useState(true);
+  const [activeTab, setActiveTabState] = useState<NavTab>(() => {
+    const existing = authService.getCurrentUser();
+    return existing?.role === 'admin' ? 'admin' : 'inicio';
   });
 
-  const [activeTab, setActiveTabState] = useState<NavTab>(() =>
-    authService.getCurrentUser()?.role === 'admin' ? 'admin' : 'inicio'
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
+  const [selectedBookReaderId, setSelectedBookReaderId] = useState<string | null>(
+    null
   );
+  const [isNotebookOpen, setIsNotebookOpen] = useState(false);
 
-  // `students` só existe em memória para a Psicóloga Admin; para alunas permanece sempre vazio `[]`.
-  const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [categories, setCategories] = useState<CourseCategory[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [books, setBooks] = useState<DigitalBook[]>([]);
-  const [progress, setProgress] = useState<StudentProgressState>(EMPTY_PROGRESS);
-  const [journalEntries, setJournalEntries] = useState<TccJournalEntry[]>([]);
+  const [students, setStudents] = useState<StudentRecord[]>([]);
   const [freeNotes, setFreeNotes] = useState<StudentFreeNote[]>([]);
-  const [dailyReflection, setDailyReflection] = useState<DailyReflection>(
-    INITIAL_DAILY_REFLECTION
-  );
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [liveToastNotification, setLiveToastNotification] =
     useState<AppNotification | null>(null);
-  const [isNotebookModalOpen, setIsNotebookModalOpen] = useState(false);
+  const [dailyReflection, setDailyReflection] = useState<DailyReflection>(
+    EMPTY_DAILY_REFLECTION
+  );
+  const [progress, setProgress] = useState<StudentProgressState>(EMPTY_PROGRESS);
+  const [journalEntries, setJournalEntries] = useState<TccJournalEntry[]>([]);
 
-  const [selectedCourseView, setSelectedCourseView] =
-    useState<ActiveLessonSelection | null>(null);
-  const [selectedBookReaderId, setSelectedBookReaderId] = useState<string | null>(null);
-
-  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
-  const initialNotifLoadRef = useRef<boolean>(true);
-
-  // Sincroniza estado do Firebase Auth caso a sessão expire no servidor
   useEffect(() => {
-    if (!isFirebaseConfigured()) return;
-    let resolvedInitial = false;
-    const unsub = authService.subscribeAuthChanges((fbUser) => {
-      if (!fbUser && resolvedInitial) {
+    let resolved = false;
+    const timer = setTimeout(() => {
+      if (!resolved) setAuthLoading(false);
+    }, 1500);
+
+    const unsubscribe = authService.subscribeAuthChanges((fbUser) => {
+      resolved = true;
+      clearTimeout(timer);
+      if (!fbUser) {
         setUser(null);
       }
-      resolvedInitial = true;
+      setAuthLoading(false);
     });
-    return unsub;
+
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
   }, []);
 
-  // Assinaturas em tempo real do Firestore condicionadas ao usuário autenticado
   useEffect(() => {
     if (!user) {
+      setCategories([]);
+      setCourses([]);
+      setBooks([]);
       setStudents([]);
       setFreeNotes([]);
       setNotifications([]);
+      setDailyReflection(EMPTY_DAILY_REFLECTION);
+      setProgress(EMPTY_PROGRESS);
       setJournalEntries([]);
-      seenNotificationIdsRef.current.clear();
-      initialNotifLoadRef.current = true;
       return;
     }
 
-    // Carrega Diário Prático de TCC estritamente local deste dispositivo/usuária
     setJournalEntries(dataService.getJournalEntries(user.id));
 
-    if (user.role === 'admin') {
-      void dataService.ensureInitialCatalogSeeded();
-    }
-
-    const readerKey = user.role === 'admin' ? 'admin-fernanda-01' : user.id;
-
-    const unsubs: Array<() => void> = [
-      dataService.subscribeCourses(setCourses),
-      dataService.subscribeBooks(setBooks),
-      dataService.subscribeDailyReflection(setDailyReflection),
-      dataService.subscribeOccurrences(user.role, user.id, setFreeNotes),
-      dataService.subscribeStudentProgress(user.id, setProgress),
-      dataService.subscribeNotifications(user.role, (list) => {
-        setNotifications(list);
-
-        if (initialNotifLoadRef.current) {
-          list.forEach((n) => seenNotificationIdsRef.current.add(n.id));
-          initialNotifLoadRef.current = false;
-          return;
-        }
-
-        const brandNew = list.find(
-          (n) =>
-            !seenNotificationIdsRef.current.has(n.id) &&
-            !n.readByIds.includes(readerKey)
-        );
-        list.forEach((n) => seenNotificationIdsRef.current.add(n.id));
-
-        if (brandNew) {
-          setLiveToastNotification(brandNew);
-          triggerBrowserNotificationIfAllowed(brandNew);
-        }
-      }),
-    ];
+    const unsubs: Array<() => void> = [];
+    unsubs.push(dataService.subscribeCategories(setCategories));
+    unsubs.push(dataService.subscribeCourses(setCourses));
+    unsubs.push(dataService.subscribeBooks(setBooks));
+    unsubs.push(dataService.subscribeDailyReflection(setDailyReflection));
+    unsubs.push(dataService.subscribeOccurrences(user.role, user.id, setFreeNotes));
+    unsubs.push(dataService.subscribeNotifications(user.role, setNotifications));
+    unsubs.push(dataService.subscribeStudentProgress(user.id, setProgress));
 
     if (user.role === 'admin') {
       unsubs.push(dataService.subscribeStudentsForAdmin(setStudents));
     } else {
-      setStudents([]);
+      // Aluna acompanha em tempo real suas próprias liberações de cursos/livros e status
+      unsubs.push(
+        dataService.subscribeOwnStudentDoc(user.id, (studentDoc) => {
+          if (!studentDoc) return;
+          if (studentDoc.status !== 'active') {
+            authService.logout();
+            setUser(null);
+            return;
+          }
+          setUser((prev) => {
+            if (!prev || prev.id !== studentDoc.id) return prev;
+            const updated: UserSession = {
+              ...prev,
+              name: studentDoc.name || prev.name,
+              firstName:
+                (studentDoc.name || prev.name).trim().split(' ')[0] || 'Aluna',
+              planType: studentDoc.planType,
+              expiresAtLabel: studentDoc.expiresAtLabel,
+              status: studentDoc.status,
+              unlockedCourseIds: studentDoc.unlockedCourseIds ?? [],
+              unlockedBookIds: studentDoc.unlockedBookIds ?? [],
+              allBooksUnlocked: Boolean(studentDoc.allBooksUnlocked),
+            };
+            authService.updateCachedSession(updated);
+            return updated;
+          });
+        })
+      );
     }
 
     return () => {
@@ -275,660 +266,623 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [user?.id, user?.role]);
 
-  // Limpa o toast flutuante automaticamente após 6,5 segundos
-  useEffect(() => {
-    if (!liveToastNotification) return;
-    const timer = setTimeout(() => setLiveToastNotification(null), 6500);
-    return () => clearTimeout(timer);
-  }, [liveToastNotification]);
+  const setActiveTab = useCallback((tab: NavTab) => {
+    setActiveTabState(tab);
+    if (tab !== 'cursos') {
+      setSelectedCourseId(null);
+      setSelectedLessonId(null);
+    }
+    if (tab !== 'livros') {
+      setSelectedBookReaderId(null);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
-  const readerKey = user?.role === 'admin' ? 'admin-fernanda-01' : user?.id ?? '';
+  const openCoursePlayer = useCallback(
+    (courseId: string, lessonId?: string) => {
+      const targetCourse = courses.find((c) => c.id === courseId);
+      const firstLessonId =
+        targetCourse?.modules[0]?.lessonIds[0] ?? null;
 
-  const myNotifications = useMemo(() => {
+      setSelectedCourseId(courseId);
+      setSelectedLessonId(lessonId ?? firstLessonId);
+      setActiveTabState('cursos');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [courses]
+  );
+
+  const closeCoursePlayer = useCallback(() => {
+    setSelectedCourseId(null);
+    setSelectedLessonId(null);
+  }, []);
+
+  const openBookReader = useCallback((bookId: string) => {
+    setSelectedBookReaderId(bookId);
+    setActiveTabState('livros');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const closeBookReader = useCallback(() => {
+    setSelectedBookReaderId(null);
+  }, []);
+
+  const isCourseUnlocked = useCallback(
+    (courseId: string) => {
+      if (!user) return false;
+      if (user.role === 'admin') return true;
+      return Boolean(user.unlockedCourseIds?.includes(courseId));
+    },
+    [user]
+  );
+
+  const isBookUnlocked = useCallback(
+    (bookId: string) => {
+      if (!user) return false;
+      if (user.role === 'admin' || user.allBooksUnlocked) return true;
+      return Boolean(user.unlockedBookIds?.includes(bookId));
+    },
+    [user]
+  );
+
+  const readerKey = user?.id ?? 'anon';
+  const visibleNotifications = useMemo(() => {
     if (!user) return [];
-    const targetAudience = user.role === 'admin' ? 'admin' : 'students';
-    return notifications.filter((n) => n.audience === targetAudience);
+    return notifications.filter((n) =>
+      user.role === 'admin' ? n.audience === 'admin' : n.audience === 'students'
+    );
   }, [notifications, user]);
 
-  const unreadNotificationsCount = useMemo(() => {
-    if (!readerKey) return 0;
-    return myNotifications.filter((n) => !n.readByIds.includes(readerKey)).length;
-  }, [myNotifications, readerKey]);
+  const unreadNotificationsCount = useMemo(
+    () => visibleNotifications.filter((n) => !n.readByIds.includes(readerKey)).length,
+    [visibleNotifications, readerKey]
+  );
 
-  const pushNotification = (
-    payload: Omit<AppNotification, 'id' | 'createdAt' | 'createdAtMs' | 'readByIds'>
-  ) => {
-    const newNotif: AppNotification = {
-      ...payload,
-      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      createdAt: nowFormattedLabel(),
-      createdAtMs: Date.now(),
-      readByIds: [],
-    };
-    seenNotificationIdsRef.current.add(newNotif.id);
-    if (!isFirebaseConfigured()) {
-      setNotifications((prev) => [newNotif, ...prev].slice(0, 50));
-    }
-    void dataService.createNotification(newNotif);
-  };
+  const markNotificationAsRead = useCallback(
+    (notifId: string) => {
+      setNotifications((prev) =>
+        prev.map((n) =>
+          n.id === notifId && !n.readByIds.includes(readerKey)
+            ? { ...n, readByIds: [...n.readByIds, readerKey] }
+            : n
+        )
+      );
+      void dataService.markNotificationRead(notifId, readerKey);
+    },
+    [readerKey]
+  );
 
-  const markNotificationAsRead = (notificationId: string) => {
-    if (!readerKey) return;
+  const markAllNotificationsAsRead = useCallback(() => {
+    const targets = visibleNotifications.filter(
+      (n) => !n.readByIds.includes(readerKey)
+    );
+    if (targets.length === 0) return;
+
     setNotifications((prev) =>
       prev.map((n) =>
-        n.id === notificationId && !n.readByIds.includes(readerKey)
+        targets.some((t) => t.id === n.id)
           ? { ...n, readByIds: [...n.readByIds, readerKey] }
           : n
       )
     );
-    void dataService.markNotificationRead(notificationId, readerKey);
-  };
+    void dataService.markAllNotificationsRead(targets, readerKey);
+  }, [visibleNotifications, readerKey]);
 
-  const markAllMyNotificationsAsRead = () => {
-    if (!readerKey || !user) return;
-    const unreadList = myNotifications.filter((n) => !n.readByIds.includes(readerKey));
-    setNotifications((prev) =>
-      prev.map((n) =>
-        !n.readByIds.includes(readerKey)
-          ? { ...n, readByIds: [...n.readByIds, readerKey] }
-          : n
-      )
-    );
-    void dataService.markAllNotificationsRead(unreadList, readerKey);
-  };
-
-  const dismissLiveToast = () => setLiveToastNotification(null);
-
-  const setActiveTab = (tab: NavTab) => {
-    setSelectedCourseView(null);
-    setSelectedBookReaderId(null);
-    setActiveTabState(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const openNotebookModal = () => setIsNotebookModalOpen(true);
-  const closeNotebookModal = () => setIsNotebookModalOpen(false);
-
-  const openCoursePlayer = (courseId: string, moduleId?: string, lessonId?: string) => {
-    const course = courses.find((c) => c.id === courseId);
-    if (!course) return;
-    const resolvedModule =
-      course.modules.find((m) => m.id === moduleId) ?? course.modules[0];
-    const resolvedLesson =
-      resolvedModule?.lessons.find((l) => l.id === lessonId) ??
-      resolvedModule?.lessons[0];
-
-    setActiveTabState('cursos');
-    setSelectedCourseView({
-      courseId,
-      moduleId: resolvedModule?.id,
-      lessonId: resolvedLesson?.id,
-    });
-
-    if (resolvedModule && resolvedLesson) {
-      markLastWatched(courseId, resolvedModule.id, resolvedLesson.id);
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const closeCoursePlayer = () => setSelectedCourseView(null);
-  const openBookReader = (bookId: string) => setSelectedBookReaderId(bookId);
-  const closeBookReader = () => setSelectedBookReaderId(null);
-
-  const openNotificationTarget = (notif: AppNotification) => {
-    markNotificationAsRead(notif.id);
-    setLiveToastNotification(null);
-
-    if (notif.audience === 'admin') {
-      setActiveTab('admin');
-      return;
-    }
-    if (notif.category === 'curso' && notif.targetCourseId) {
-      openCoursePlayer(notif.targetCourseId);
-      return;
-    }
-    if (notif.category === 'livro' && notif.targetBookId) {
-      setActiveTabState('livros');
-      openBookReader(notif.targetBookId);
-      return;
-    }
-    setActiveTab('inicio');
-  };
-
-  const attemptCodeLogin = async (params: {
-    accessCode: string;
-    confirmName?: string;
-    confirmBirthDate?: string;
-    inviteToken?: string | null;
-    termsAccepted?: boolean;
-  }): Promise<LoginAttemptResult> => {
-    // Em modo DEV sem Firebase configurado, permite testar com lista mock local
-    let devStudents: StudentRecord[] | undefined;
-    if (import.meta.env.DEV && !isFirebaseConfigured()) {
-      const { INITIAL_STUDENTS } = await import('../data/mockData');
-      try {
-        const raw = localStorage.getItem('escola_alma_students_v3');
-        devStudents = raw ? (JSON.parse(raw) as StudentRecord[]) : INITIAL_STUDENTS;
-      } catch {
-        devStudents = INITIAL_STUDENTS;
+  const openNotificationTarget = useCallback(
+    (notif: AppNotification) => {
+      markNotificationAsRead(notif.id);
+      if (notif.audience === 'admin' && user?.role === 'admin') {
+        setActiveTabState('admin');
+        return;
       }
-    }
-
-    const result = await authService.attemptCodeLogin({
-      ...params,
-      devFallbackStudents: devStudents,
-    });
-
-    if (result.ok) {
-      if (import.meta.env.DEV && !isFirebaseConfigured() && devStudents) {
-        const nowStr = new Date().toLocaleDateString('pt-BR');
-        const updated = devStudents.map((s) =>
-          s.id === result.session.id
-            ? {
-                ...s,
-                firstAccessConfirmed: true,
-                activatedAt: s.activatedAt ?? nowStr,
-                termsAcceptedAt: s.termsAcceptedAt ?? new Date().toISOString(),
-                lastAccess: nowFormattedLabel(),
-              }
-            : s
-        );
-        localStorage.setItem('escola_alma_students_v3', JSON.stringify(updated));
+      if (notif.targetCourseId && isCourseUnlocked(notif.targetCourseId)) {
+        openCoursePlayer(notif.targetCourseId);
+        return;
       }
-
-      if (typeof window !== 'undefined' && window.location.search.includes('convite')) {
-        window.history.replaceState({}, '', window.location.pathname);
+      if (notif.targetBookId) {
+        openBookReader(notif.targetBookId);
+        return;
       }
-
-      setUser(result.session);
       setActiveTabState('inicio');
-    }
+    },
+    [
+      markNotificationAsRead,
+      user?.role,
+      isCourseUnlocked,
+      openCoursePlayer,
+      openBookReader,
+    ]
+  );
 
+  const loginWithEmail = useCallback(async (email: string, password: string) => {
+    const result = await authService.loginWithEmail(email, password);
+    if (result.ok) {
+      setUser(result.session);
+      setActiveTabState(result.session.role === 'admin' ? 'admin' : 'inicio');
+    }
     return result;
-  };
+  }, []);
 
-  const loginAsStudentDemo = () => {
-    if (import.meta.env.DEV && !isFirebaseConfigured()) {
-      void attemptCodeLogin({
-        accessCode: 'ALMA-2026',
-        confirmName: 'Mariana Costa',
-        confirmBirthDate: '14/05/1991',
-        termsAccepted: true,
-      });
-      return;
-    }
-    // Em produção, direciona com segurança para a tela real de login da aluna
-    logout();
-  };
+  const sendPasswordReset = useCallback(async (email: string) => {
+    return authService.sendPasswordReset(email);
+  }, []);
 
-  const loginAsAdmin = async (
-    email?: string,
-    password?: string
-  ): Promise<LoginAttemptResult> => {
-    if (!email || !password) {
-      // Quando acionado sem credenciais (ex.: botão de alternar em ProfilePage), exige login real
-      try {
-        sessionStorage.setItem('escola_alma_open_admin_login', '1');
-      } catch {
-        // ignore
-      }
-      logout();
-      return {
-        ok: false,
-        reason: 'admin_auth',
-        message: 'Informe seu e-mail e senha administrativos para continuar.',
-      };
-    }
-
-    const res = await authService.loginAsAdmin(email, password);
-    if (res.ok) {
-      setUser(res.session);
-      setActiveTabState('admin');
-    }
-    return res;
-  };
-
-  const logout = () => {
+  const logout = useCallback(() => {
     void authService.logout();
     setUser(null);
-    setSelectedCourseView(null);
+    setSelectedCourseId(null);
+    setSelectedLessonId(null);
     setSelectedBookReaderId(null);
-    setIsNotebookModalOpen(false);
-    setLiveToastNotification(null);
+    setIsNotebookOpen(false);
     setActiveTabState('inicio');
-  };
+  }, []);
 
-  const updateProgress = (
-    updater: (prev: StudentProgressState) => StudentProgressState
-  ) => {
-    setProgress((prev) => {
-      const next = updater(prev);
+  const persistProgress = useCallback(
+    (next: StudentProgressState) => {
+      setProgress(next);
       if (user) {
         void dataService.saveStudentProgress(user.id, next);
       }
-      return next;
-    });
-  };
+    },
+    [user]
+  );
 
-  const markLastWatched = (courseId: string, moduleId: string, lessonId: string) => {
-    updateProgress((prev) => ({
-      ...prev,
-      lastWatched: {
-        courseId,
-        moduleId,
-        lessonId,
-        partialOffset:
-          prev.lastWatched.courseId === courseId &&
-          prev.lastWatched.lessonId === lessonId
-            ? prev.lastWatched.partialOffset
-            : 0.35,
-      },
-    }));
-  };
-
-  const toggleLessonComplete = (courseId: string, moduleId: string, lessonId: string) => {
-    updateProgress((prev) => {
-      const exists = prev.completedLessonIds.includes(lessonId);
-      const completedLessonIds = exists
-        ? prev.completedLessonIds.filter((id) => id !== lessonId)
-        : [...prev.completedLessonIds, lessonId];
-      return {
-        ...prev,
-        completedLessonIds,
-        lastWatched: {
-          courseId,
-          moduleId,
-          lessonId,
-          partialOffset: 0,
-        },
+  const toggleLessonComplete = useCallback(
+    (lessonId: string) => {
+      const exists = progress.completedLessonIds.includes(lessonId);
+      const next: StudentProgressState = {
+        ...progress,
+        completedLessonIds: exists
+          ? progress.completedLessonIds.filter((id) => id !== lessonId)
+          : [...progress.completedLessonIds, lessonId],
       };
-    });
-  };
+      persistProgress(next);
+    },
+    [progress, persistProgress]
+  );
 
-  const toggleFavoriteCourse = (courseId: string) => {
-    updateProgress((prev) => {
-      const exists = prev.favoriteCourseIds.includes(courseId);
-      return {
-        ...prev,
+  const toggleFavoriteCourse = useCallback(
+    (courseId: string) => {
+      const exists = progress.favoriteCourseIds.includes(courseId);
+      const next: StudentProgressState = {
+        ...progress,
         favoriteCourseIds: exists
-          ? prev.favoriteCourseIds.filter((id) => id !== courseId)
-          : [...prev.favoriteCourseIds, courseId],
+          ? progress.favoriteCourseIds.filter((id) => id !== courseId)
+          : [...progress.favoriteCourseIds, courseId],
       };
-    });
-  };
+      persistProgress(next);
+    },
+    [progress, persistProgress]
+  );
 
-  const toggleFavoriteBook = (bookId: string) => {
-    updateProgress((prev) => {
-      const exists = prev.favoriteBookIds.includes(bookId);
-      return {
-        ...prev,
+  const toggleFavoriteBook = useCallback(
+    (bookId: string) => {
+      const exists = progress.favoriteBookIds.includes(bookId);
+      const next: StudentProgressState = {
+        ...progress,
         favoriteBookIds: exists
-          ? prev.favoriteBookIds.filter((id) => id !== bookId)
-          : [...prev.favoriteBookIds, bookId],
+          ? progress.favoriteBookIds.filter((id) => id !== bookId)
+          : [...progress.favoriteBookIds, bookId],
       };
-    });
-  };
+      persistProgress(next);
+    },
+    [progress, persistProgress]
+  );
 
-  const setBookBookmark = (bookId: string, chapterIndex: number) => {
-    updateProgress((prev) => ({
-      ...prev,
-      bookBookmarks: {
-        ...prev.bookBookmarks,
-        [bookId]: chapterIndex,
-      },
-    }));
-  };
+  const setLastWatched = useCallback(
+    (courseId: string, moduleId: string, lessonId: string) => {
+      const next: StudentProgressState = {
+        ...progress,
+        lastWatched: { courseId, moduleId, lessonId, partialOffset: 0.45 },
+      };
+      persistProgress(next);
+    },
+    [progress, persistProgress]
+  );
 
-  const addFreeNote = (feeling: string, text: string) => {
-    if (!text.trim() || !user) return;
-    const studentName = user.name;
-    const cleanFeeling = feeling || 'Expressão livre';
+  const setBookBookmark = useCallback(
+    (bookId: string, chapterIndex: number) => {
+      const next: StudentProgressState = {
+        ...progress,
+        bookBookmarks: { ...progress.bookBookmarks, [bookId]: chapterIndex },
+      };
+      persistProgress(next);
+    },
+    [progress, persistProgress]
+  );
 
-    const newNote: StudentFreeNote = {
-      id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      studentId: user.id,
-      studentName,
-      feeling: cleanFeeling,
-      text: text.trim(),
-      createdAt: nowFormattedLabel(),
-      createdAtMs: Date.now(),
-      reviewedByPsychologist: false,
-    };
+  const getCourseProgress = useCallback(
+    (course: Course) => {
+      const lessonIds = course.modules.flatMap((m) => m.lessonIds ?? []);
+      const total = lessonIds.length || course.lessonCount || 0;
+      const completed = lessonIds.filter((id) =>
+        progress.completedLessonIds.includes(id)
+      ).length;
+      const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
+      return { completed, total, percent };
+    },
+    [progress.completedLessonIds]
+  );
 
-    if (!isFirebaseConfigured()) {
+  const addFreeNote = useCallback(
+    (feeling: string, text: string) => {
+      if (!user || !text.trim()) return;
+      const now = new Date();
+      const dateStr = now.toLocaleDateString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+      const timeStr = now.toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      const newNote: StudentFreeNote = {
+        id: `ocor-${Date.now()}`,
+        studentId: user.id,
+        studentName: user.name,
+        feeling: feeling.trim() || 'Expressão livre',
+        text: text.trim(),
+        createdAt: `${dateStr} às ${timeStr}`,
+        createdAtMs: Date.now(),
+        reviewedByPsychologist: false,
+      };
+
       setFreeNotes((prev) => [newNote, ...prev]);
-    }
-    void dataService.addOccurrence(newNote);
+      void dataService.addOccurrence(newNote);
 
-    pushNotification({
-      audience: 'admin',
-      category: 'ocorrencia_aluna',
-      studentName,
-      title: `${studentName} fez uma nova anotação`,
-      message: `Sentimento: ${cleanFeeling} — “${truncateText(text)}”`,
-    });
-  };
+      const snippet =
+        text.trim().length > 90 ? `${text.trim().slice(0, 90)}...` : text.trim();
+      const notif: AppNotification = {
+        id: `notif-${Date.now()}`,
+        audience: 'admin',
+        category: 'ocorrencia_aluna',
+        title: `${user.name} fez uma nova anotação`,
+        message: `Sentimento: ${feeling.trim() || 'Livre'} — “${snippet}”`,
+        createdAt: `Hoje às ${timeStr}`,
+        createdAtMs: Date.now(),
+        studentName: user.name,
+        readByIds: [],
+      };
+      void dataService.createNotification(notif);
+    },
+    [user]
+  );
 
-  const deleteFreeNote = (noteId: string) => {
-    if (!isFirebaseConfigured()) {
-      setFreeNotes((prev) => prev.filter((n) => n.id !== noteId));
-    }
+  const deleteFreeNote = useCallback((noteId: string) => {
+    setFreeNotes((prev) => prev.filter((n) => n.id !== noteId));
     void dataService.deleteOccurrence(noteId);
-  };
+  }, []);
 
-  const toggleFreeNoteReviewed = (noteId: string) => {
-    const target = freeNotes.find((n) => n.id === noteId);
-    const nextVal = !target?.reviewedByPsychologist;
-    if (!isFirebaseConfigured()) {
+  const toggleFreeNoteReviewed = useCallback(
+    (noteId: string) => {
+      const target = freeNotes.find((n) => n.id === noteId);
+      const nextValue = !target?.reviewedByPsychologist;
       setFreeNotes((prev) =>
         prev.map((n) =>
-          n.id === noteId ? { ...n, reviewedByPsychologist: nextVal } : n
+          n.id === noteId ? { ...n, reviewedByPsychologist: nextValue } : n
         )
       );
-    }
-    void dataService.setOccurrenceReviewed(noteId, nextVal);
-  };
+      void dataService.setOccurrenceReviewed(noteId, nextValue);
+    },
+    [freeNotes]
+  );
 
-  const updateDailyReflection = (title: string, message: string) => {
-    const cleanTitle = title.trim() || 'Reflexão do Dia';
-    const cleanMsg = message.trim();
+  const updateDailyReflection = useCallback((title: string, message: string) => {
+    const now = new Date();
     const updated: DailyReflection = {
-      title: cleanTitle,
-      message: cleanMsg,
-      updatedAt: nowFormattedLabel(),
+      title: title.trim() || 'Reflexão do Dia',
+      message: message.trim(),
+      updatedAt: `${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString(
+        'pt-BR',
+        { hour: '2-digit', minute: '2-digit' }
+      )}`,
       author: 'Dra. Fernanda Machado',
     };
-    if (!isFirebaseConfigured()) {
-      setDailyReflection(updated);
-    }
+    setDailyReflection(updated);
     void dataService.saveDailyReflection(updated);
 
-    pushNotification({
+    const timeStr = now.toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const notif: AppNotification = {
+      id: `notif-${Date.now()}`,
       audience: 'students',
       category: 'reflexao',
-      title: `Nova ${cleanTitle} da Dra. Fernanda`,
-      message: `“${truncateText(cleanMsg)}”`,
-    });
-  };
-
-  const addJournalEntry = (entry: Omit<TccJournalEntry, 'id' | 'createdAt'>) => {
-    const newEntry: TccJournalEntry = {
-      ...entry,
-      id: `entry-${Date.now()}`,
-      createdAt: nowFormattedLabel(),
-    };
-    setJournalEntries((prev) => {
-      const next = [newEntry, ...prev];
-      dataService.saveJournalEntries(next, user?.id ?? 'local');
-      return next;
-    });
-  };
-
-  const deleteJournalEntry = (id: string) => {
-    setJournalEntries((prev) => {
-      const next = prev.filter((e) => e.id !== id);
-      dataService.saveJournalEntries(next, user?.id ?? 'local');
-      return next;
-    });
-  };
-
-  const upsertCourse = (course: Course) => {
-    const isExisting = courses.some((c) => c.id === course.id);
-    const normalized: Course = {
-      ...course,
-      modules: course.modules.map((m) => ({
-        ...m,
-        lessons: m.lessons.map((l) => ({
-          ...l,
-          videoUrl: toYoutubeNoCookieEmbed(l.videoUrl),
-          videoSource: 'external',
-        })),
-      })),
-    };
-
-    if (!isFirebaseConfigured()) {
-      setCourses((prev) =>
-        isExisting
-          ? prev.map((c) => (c.id === normalized.id ? normalized : c))
-          : [normalized, ...prev]
-      );
-    }
-    void dataService.upsertCourse(normalized);
-
-    pushNotification({
-      audience: 'students',
-      category: 'curso',
-      targetCourseId: normalized.id,
-      title: isExisting
-        ? `Novidades no curso: ${normalized.title}`
-        : `Novo curso publicado: ${normalized.title}`,
-      message: isExisting
-        ? 'No seu tempo: a Dra. Fernanda atualizou aulas neste curso para você.'
-        : 'Um novo percurso terapêutico com a Dra. Fernanda já está disponível.',
-    });
-  };
-
-  const deleteCourse = (courseId: string) => {
-    if (!isFirebaseConfigured()) {
-      setCourses((prev) => prev.filter((c) => c.id !== courseId));
-    }
-    void dataService.deleteCourse(courseId);
-  };
-
-  const upsertBook = (book: DigitalBook) => {
-    const isExisting = books.some((b) => b.id === book.id);
-    if (!isFirebaseConfigured()) {
-      setBooks((prev) =>
-        isExisting
-          ? prev.map((b) => (b.id === book.id ? book : b))
-          : [book, ...prev]
-      );
-    }
-    void dataService.upsertBook(book);
-
-    pushNotification({
-      audience: 'students',
-      category: 'livro',
-      targetBookId: book.id,
-      title: isExisting
-        ? `Livro atualizado: ${book.title}`
-        : `Novo livro na Biblioteca: ${book.title}`,
+      title: 'Nova Reflexão do Dia da Dra. Fernanda',
       message:
-        'Uma leitura acolhedora da Dra. Fernanda está pronta para você ler ou baixar.',
-    });
-  };
-
-  const deleteBook = (bookId: string) => {
-    if (!isFirebaseConfigured()) {
-      setBooks((prev) => prev.filter((b) => b.id !== bookId));
-    }
-    void dataService.deleteBook(bookId);
-  };
-
-  const createStudentInvite = (payload: CreateMinimalStudentPayload): StudentRecord => {
-    const code = generateAccessCode(students.map((s) => s.accessCode));
-    const token = generateInviteToken();
-    const exp = computePlanExpiration(payload.planType);
-
-    const newStudent: StudentRecord = {
-      id: `aluna-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: payload.name.trim(),
-      birthDate: normalizeBirthDate(payload.birthDate),
-      accessCode: code,
-      inviteToken: token,
-      firstAccessConfirmed: false,
-      joinedAt: new Date().toLocaleDateString('pt-BR'),
-      lastAccess: 'Aguardando 1º acesso pelo link/código',
-      progressPercent: 0,
-      status: 'Ativo',
-      planType: payload.planType,
-      expiresAtIso: exp.expiresAtIso,
-      expiresAtLabel: exp.expiresAtLabel,
+        message.trim().length > 100
+          ? `${message.trim().slice(0, 100)}...`
+          : message.trim(),
+      createdAt: `Hoje às ${timeStr}`,
       createdAtMs: Date.now(),
+      readByIds: [],
     };
+    void dataService.createNotification(notif);
+  }, []);
 
-    if (!isFirebaseConfigured()) {
-      setStudents((prev) => [newStudent, ...prev]);
-    }
-    void dataService.upsertStudentRecord(newStudent);
-    return newStudent;
-  };
-
-  const regenerateStudentCode = (studentId: string): StudentRecord | undefined => {
-    const existing = students.find((s) => s.id === studentId);
-    if (!existing) return undefined;
-
-    const newCode = generateAccessCode(students.map((s) => s.accessCode));
-    const newToken = generateInviteToken();
-    const updatedRecord: StudentRecord = {
-      ...existing,
-      accessCode: newCode,
-      inviteToken: newToken,
-      firstAccessConfirmed: false,
-      lastAccess: 'Novo código gerado • Aguardando 1º acesso',
-    };
-
-    if (!isFirebaseConfigured()) {
-      setStudents((prev) =>
-        prev.map((s) => (s.id === studentId ? updatedRecord : s))
-      );
-    }
-    void dataService.upsertStudentRecord(updatedRecord);
-    return updatedRecord;
-  };
-
-  const updateStudentAccess = (
-    studentId: string,
-    status: StudentAccessStatus,
-    planType: AccessPlanType
-  ) => {
-    const existing = students.find((s) => s.id === studentId);
-    if (!existing) return;
-
-    const exp =
-      status === 'Ativo'
-        ? computePlanExpiration(planType)
-        : {
-            expiresAtIso: undefined,
-            expiresAtLabel: 'Acesso pausado',
-          };
-
-    const updated: StudentRecord = {
-      ...existing,
-      status,
-      planType,
-      expiresAtIso: exp.expiresAtIso,
-      expiresAtLabel: exp.expiresAtLabel,
-    };
-
-    if (!isFirebaseConfigured()) {
-      setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
-    }
-    void dataService.upsertStudentRecord(updated);
-  };
-
-  const deleteStudent = (studentId: string) => {
-    if (!isFirebaseConfigured()) {
-      setStudents((prev) => prev.filter((s) => s.id !== studentId));
-    }
-    void dataService.deleteStudentRecord(studentId);
-  };
-
-  const getCourseStats = useMemo(() => {
-    return (courseId: string) => {
-      const course = courses.find((c) => c.id === courseId);
-      if (!course) return { totalLessons: 0, completedLessons: 0, percent: 0 };
-      const allLessons = course.modules.flatMap((m) => m.lessons);
-      const totalLessons = allLessons.length;
-      if (totalLessons === 0)
-        return { totalLessons: 0, completedLessons: 0, percent: 0 };
-
-      const completedLessons = allLessons.filter((l) =>
-        progress.completedLessonIds.includes(l.id)
-      ).length;
-
-      const isActiveCourse = progress.lastWatched.courseId === courseId;
-      const activeNotCompleted =
-        isActiveCourse &&
-        !progress.completedLessonIds.includes(progress.lastWatched.lessonId);
-      const partial = activeNotCompleted
-        ? progress.lastWatched.partialOffset ?? 0
-        : 0;
-
-      const percent = Math.min(
-        100,
-        Math.round(((completedLessons + partial) / totalLessons) * 100)
-      );
-
-      return { totalLessons, completedLessons, percent };
-    };
-  }, [courses, progress]);
-
-  return (
-    <AppContext.Provider
-      value={{
-        user,
-        activeTab,
-        setActiveTab,
-        courses,
-        books,
-        progress,
-        journalEntries,
-        students,
-        freeNotes,
-        dailyReflection,
-        notifications,
-        myNotifications,
-        unreadNotificationsCount,
-        liveToastNotification,
-        dismissLiveToast,
-        markNotificationAsRead,
-        markAllMyNotificationsAsRead,
-        openNotificationTarget,
-        isNotebookModalOpen,
-        openNotebookModal,
-        closeNotebookModal,
-        selectedCourseView,
-        openCoursePlayer,
-        closeCoursePlayer,
-        selectedBookReaderId,
-        openBookReader,
-        closeBookReader,
-        attemptCodeLogin,
-        loginAsStudentDemo,
-        loginAsAdmin,
-        logout,
-        toggleLessonComplete,
-        markLastWatched,
-        toggleFavoriteCourse,
-        toggleFavoriteBook,
-        setBookBookmark,
-        addFreeNote,
-        deleteFreeNote,
-        toggleFreeNoteReviewed,
-        updateDailyReflection,
-        addJournalEntry,
-        deleteJournalEntry,
-        upsertCourse,
-        deleteCourse,
-        upsertBook,
-        deleteBook,
-        createStudentInvite,
-        regenerateStudentCode,
-        updateStudentAccess,
-        deleteStudent,
-        getCourseStats,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+  const addJournalEntry = useCallback(
+    (entry: Omit<TccJournalEntry, 'id' | 'createdAt'>) => {
+      const newEntry: TccJournalEntry = {
+        ...entry,
+        id: `entry-${Date.now()}`,
+        createdAt: new Date().toLocaleDateString('pt-BR', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        }),
+      };
+      setJournalEntries((prev) => {
+        const next = [newEntry, ...prev];
+        if (user) dataService.saveJournalEntries(next, user.id);
+        return next;
+      });
+    },
+    [user]
   );
+
+  const deleteJournalEntry = useCallback(
+    (entryId: string) => {
+      setJournalEntries((prev) => {
+        const next = prev.filter((e) => e.id !== entryId);
+        if (user) dataService.saveJournalEntries(next, user.id);
+        return next;
+      });
+    },
+    [user]
+  );
+
+  const upsertCategory = useCallback(async (category: CourseCategory) => {
+    await dataService.upsertCategory(category);
+  }, []);
+
+  const deleteCategory = useCallback(async (categoryId: string) => {
+    await dataService.deleteCategory(categoryId);
+  }, []);
+
+  const saveCourseWithLessons = useCallback(
+    async (course: Course, lessons: CourseLesson[]) => {
+      const isNew = !courses.some((c) => c.id === course.id);
+      await dataService.saveCourseWithLessons(course, lessons);
+
+      const timeStr = new Date().toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const notif: AppNotification = {
+        id: `notif-${Date.now()}`,
+        audience: 'students',
+        category: 'curso',
+        title: isNew
+          ? `Novo curso publicado: ${course.title}`
+          : `Curso atualizado: ${course.title}`,
+        message: isNew
+          ? 'A Dra. Fernanda publicou um novo curso na Escola da Alma.'
+          : 'Novas aulas ou materiais foram adicionados a este curso.',
+        createdAt: `Hoje às ${timeStr}`,
+        createdAtMs: Date.now(),
+        targetCourseId: course.id,
+        readByIds: [],
+      };
+      void dataService.createNotification(notif);
+    },
+    [courses]
+  );
+
+  const deleteCourse = useCallback(async (courseId: string) => {
+    await dataService.deleteCourse(courseId);
+  }, []);
+
+  const upsertBook = useCallback(
+    async (book: DigitalBook) => {
+      const isNew = !books.some((b) => b.id === book.id);
+      await dataService.upsertBook(book);
+
+      if (isNew) {
+        const timeStr = new Date().toLocaleTimeString('pt-BR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const notif: AppNotification = {
+          id: `notif-${Date.now()}`,
+          audience: 'students',
+          category: 'livro',
+          title: `Novo livro na Biblioteca: ${book.title}`,
+          message: 'Já disponível na Biblioteca Digital para leitura.',
+          createdAt: `Hoje às ${timeStr}`,
+          createdAtMs: Date.now(),
+          targetBookId: book.id,
+          readByIds: [],
+        };
+        void dataService.createNotification(notif);
+      }
+    },
+    [books]
+  );
+
+  const deleteBook = useCallback(async (bookId: string) => {
+    await dataService.deleteBook(bookId);
+  }, []);
+
+  const createStudent = useCallback(
+    async (payload: {
+      name: string;
+      email: string;
+      planType: AccessPlanType;
+      unlockedCourseIds: string[];
+      unlockedBookIds: string[];
+      allBooksUnlocked: boolean;
+    }) => {
+      return dataService.createStudentViaApi(payload);
+    },
+    []
+  );
+
+  const updateStudentAccess = useCallback(
+    async (
+      studentId: string,
+      status: StudentAccessStatus,
+      planType?: AccessPlanType
+    ) => {
+      const current = students.find((s) => s.id === studentId);
+      const nextPlan = planType ?? current?.planType ?? 'Vitalício';
+      const exp = computePlanExpiration(nextPlan);
+      await dataService.updateStudentRecord(studentId, {
+        status,
+        planType: nextPlan,
+        expiresAtIso: exp.expiresAtIso,
+        expiresAtLabel: exp.expiresAtLabel,
+      });
+    },
+    [students]
+  );
+
+  const updateStudentPermissions = useCallback(
+    async (
+      studentId: string,
+      perms: {
+        unlockedCourseIds: string[];
+        unlockedBookIds: string[];
+        allBooksUnlocked: boolean;
+      }
+    ) => {
+      await dataService.updateStudentRecord(studentId, perms);
+    },
+    []
+  );
+
+  const deleteStudent = useCallback(async (studentId: string) => {
+    await dataService.deleteStudentRecord(studentId);
+  }, []);
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      user,
+      authLoading,
+      activeTab,
+      setActiveTab,
+      selectedCourseId,
+      selectedLessonId,
+      openCoursePlayer,
+      closeCoursePlayer,
+      selectedBookReaderId,
+      openBookReader,
+      closeBookReader,
+      isNotebookOpen,
+      isNotebookModalOpen: isNotebookOpen,
+      openNotebookModal: () => setIsNotebookOpen(true),
+      closeNotebookModal: () => setIsNotebookOpen(false),
+      notifications: visibleNotifications,
+      myNotifications: visibleNotifications,
+      unreadNotificationsCount,
+      liveToastNotification,
+      dismissLiveToast: () => setLiveToastNotification(null),
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
+      markAllMyNotificationsAsRead: markAllNotificationsAsRead,
+      openNotificationTarget,
+      isCourseUnlocked,
+      isBookUnlocked,
+      loginWithEmail,
+      sendPasswordReset,
+      logout,
+      categories,
+      courses,
+      books,
+      students,
+      progress,
+      freeNotes,
+      dailyReflection,
+      journalEntries,
+      toggleLessonComplete,
+      toggleFavoriteCourse,
+      toggleFavoriteBook,
+      setLastWatched,
+      setBookBookmark,
+      getCourseProgress,
+      addFreeNote,
+      deleteFreeNote,
+      toggleFreeNoteReviewed,
+      updateDailyReflection,
+      addJournalEntry,
+      deleteJournalEntry,
+      upsertCategory,
+      deleteCategory,
+      saveCourseWithLessons,
+      deleteCourse,
+      upsertBook,
+      deleteBook,
+      createStudent,
+      updateStudentAccess,
+      updateStudentPermissions,
+      deleteStudent,
+    }),
+    [
+      user,
+      authLoading,
+      activeTab,
+      setActiveTab,
+      selectedCourseId,
+      selectedLessonId,
+      openCoursePlayer,
+      closeCoursePlayer,
+      selectedBookReaderId,
+      openBookReader,
+      closeBookReader,
+      isNotebookOpen,
+      visibleNotifications,
+      unreadNotificationsCount,
+      liveToastNotification,
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
+      openNotificationTarget,
+      isCourseUnlocked,
+      isBookUnlocked,
+      loginWithEmail,
+      sendPasswordReset,
+      logout,
+      categories,
+      courses,
+      books,
+      students,
+      progress,
+      freeNotes,
+      dailyReflection,
+      journalEntries,
+      toggleLessonComplete,
+      toggleFavoriteCourse,
+      toggleFavoriteBook,
+      setLastWatched,
+      setBookBookmark,
+      getCourseProgress,
+      addFreeNote,
+      deleteFreeNote,
+      toggleFreeNoteReviewed,
+      updateDailyReflection,
+      addJournalEntry,
+      deleteJournalEntry,
+      upsertCategory,
+      deleteCategory,
+      saveCourseWithLessons,
+      deleteCourse,
+      upsertBook,
+      deleteBook,
+      createStudent,
+      updateStudentAccess,
+      updateStudentPermissions,
+      deleteStudent,
+    ]
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 
-export function useApp(): AppContextValue {
+export const useApp = (): AppContextValue => {
   const ctx = useContext(AppContext);
   if (!ctx) {
-    throw new Error('useApp deve ser utilizado dentro de <AppProvider>');
+    throw new Error('useApp deve ser utilizado dentro de um AppProvider.');
   }
   return ctx;
-}
+};

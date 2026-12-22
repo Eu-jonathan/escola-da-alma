@@ -1,117 +1,20 @@
 rules_version = '2';
 
 // ===========================================================================
-// Assumed Data Model
+// Escola da Alma — Regras de Segurança Cloud Firestore
 // ===========================================================================
-//
-// Database: Cloud Firestore Standard Edition `(default)` (escola-da-alma-tcc)
-//
 // Auth Model:
-//   - Admin (Dra. Fernanda): Firebase Auth Email/Password with custom claim
-//     `request.auth.token.admin == true` or `request.auth.token.role == 'admin'`.
-//   - Student (Aluna): Firebase Custom Token minted by `/api/auth/verify-student.ts`
-//     with `request.auth.uid == studentId` and `request.auth.token.role == 'student'`.
+//   - Admin (Dra. Fernanda): Email/Password com claim `admin == true` ou `role == 'admin'`.
+//   - Aluna: Email/Password com UID real no Firebase Auth (`students/{uid}`).
 //
-// Collection: _securityRateLimits/{docId}
-//   - Internal server-only rate limiting managed exclusively via firebase-admin.
-//   - Client read/write strictly denied.
-//
-// Collection: students/{studentId} (PII — Admin Only)
-//   Fields:
-//     - id: string (required, immutable, 1..128, == studentId)
-//     - name: string (required, 1..200)
-//     - birthDate: string (required, 1..32)
-//     - accessCode: string (required, 4..64)
-//     - inviteToken: string (required, 1..128)
-//     - firstAccessConfirmed: bool (required)
-//     - activatedAt: string (optional, 0..64)
-//     - termsAcceptedAt: string (optional, 0..64)
-//     - joinedAt: string (required, 1..64)
-//     - lastAccess: string (required, 1..128)
-//     - progressPercent: number (required, 0..100)
-//     - status: string (required, in ['Ativo', 'Pausado'])
-//     - planType: string (required, in ['Mensal', 'Anual', 'Vitalício'])
-//     - expiresAtIso: string (optional, 0..64)
-//     - expiresAtLabel: string (optional, 0..128)
-//     - createdAtMs: number (optional, 0..9999999999999)
-//
-// Collection: occurrences/{occurrenceId}
-//   Fields:
-//     - id: string (required, immutable, 1..128, == occurrenceId)
-//     - studentId: string (required, immutable, 1..128, == request.auth.uid on create)
-//     - studentName: string (required, immutable, 0..200)
-//     - feeling: string (required, immutable, 0..120)
-//     - text: string (required, immutable, 1..5000)
-//     - createdAt: string (required, immutable, 1..80)
-//     - createdAtMs: number (optional, immutable, 0..9999999999999)
-//     - reviewedByPsychologist: bool (required, must be false on create; admin-only toggle on update)
-//
-// Collection: studentProgress/{studentId}
-//   Fields:
-//     - completedLessonIds: list (required, max 2000 items)
-//     - favoriteCourseIds: list (required, max 500 items)
-//     - favoriteBookIds: list (required, max 500 items)
-//     - lastWatched: map (required, keys: courseId, moduleId, lessonId, optional partialOffset 0..1)
-//     - bookBookmarks: map (required, max 500 entries)
-//
-// Collection: courses/{courseId} (Read: Signed-In, Write: Admin)
-//   Fields:
-//     - id: string (required, 1..128, == courseId)
-//     - title: string (required, 1..200)
-//     - subtitle: string (required, 0..300)
-//     - category: string (required, enum)
-//     - description: string (required, 1..5000)
-//     - coverUrl: string (required, 1..2000)
-//     - coverFileName: string (optional, 0..260)
-//     - instructor: string (required, 1..200)
-//     - gentleBadge: string (optional, 0..200)
-//     - modules: list (required, max 100 items)
-//
-// Collection: books/{bookId} (Read: Signed-In, Write: Admin)
-//   Fields:
-//     - id: string (required, 1..128, == bookId)
-//     - title: string (required, 1..200)
-//     - subtitle: string (required, 0..300)
-//     - author: string (required, 1..200)
-//     - pages: number (required, 1..10000)
-//     - category: string (required, 1..120)
-//     - synopsis: string (required, 1..5000)
-//     - coverTheme: string (required, enum)
-//     - coverUrl: string (optional, 0..2000)
-//     - coverFileName: string (optional, 0..260)
-//     - fileUrl: string (optional, 0..2000)
-//     - pdfFileName: string (optional, 0..260)
-//     - chapters: list (required, max 200 items)
-//
-// Collection: dailyReflections/{docId} (Read: Signed-In, Write: Admin)
-//   Fields:
-//     - title: string (required, 1..200)
-//     - message: string (required, 0..5000)
-//     - updatedAt: string (required, 1..80)
-//     - author: string (required, 1..200)
-//
-// Collection: notifications/{notifId}
-//   Fields:
-//     - id: string (required, 1..128, == notifId)
-//     - audience: string (required, in ['students', 'admin'])
-//     - category: string (required, in ['reflexao', 'curso', 'livro', 'ocorrencia_aluna'])
-//     - title: string (required, 1..200)
-//     - message: string (required, 1..1000)
-//     - createdAt: string (required, 1..80)
-//     - createdAtMs: number (optional, 0..9999999999999)
-//     - targetCourseId: string (optional, 0..128)
-//     - targetBookId: string (optional, 0..128)
-//     - studentName: string (optional, 0..200)
-//     - readByIds: list (required, max 2000 items)
-//
+// Separação de Segurança dos Cursos:
+//   - `courses/{courseId}`: metadados públicos de vitrine (capa, título, descrição, categoriaId).
+//   - `courses/{courseId}/lessons/{lessonId}`: vídeos YouTube e materiais privados.
+//     Leitura PERMITIDA apenas para Admin OU aluna ativa com `courseId` em `unlockedCourseIds`.
 // ===========================================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // =======================================================================
-    // Helper Functions
-    // =======================================================================
 
     function isSignedIn() {
       return request.auth != null;
@@ -128,298 +31,90 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
+    function studentDocPath(uid) {
+      return /databases/$(database)/documents/students/$(uid);
     }
 
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
+    function hasActiveCourseAccess(courseId) {
+      return isSignedIn()
+        && exists(studentDocPath(request.auth.uid))
+        && get(studentDocPath(request.auth.uid)).data.status == 'active'
+        && courseId in get(studentDocPath(request.auth.uid)).data.unlockedCourseIds;
     }
 
-    function areImmutableFieldsUnchanged(fields) {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    // Categorias dinâmicas de cursos (estilo Netflix)
+    match /categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin();
     }
 
-    function validStringLength(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
-    }
-
-    function isOptionalString(data, field, minLen, maxLen) {
-      return !(field in data) ||
-        (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
-    }
-
-    function isOptionalNumber(data, field, minVal, maxVal) {
-      return !(field in data) ||
-        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
-    }
-
-    // =======================================================================
-    // Domain Validators
-    // =======================================================================
-
-    function isValidStudentRecord(data, studentId) {
-      return hasOnlyAllowedFields([
-          'id', 'name', 'birthDate', 'accessCode', 'inviteToken',
-          'firstAccessConfirmed', 'activatedAt', 'termsAcceptedAt',
-          'joinedAt', 'lastAccess', 'progressPercent', 'status',
-          'planType', 'expiresAtIso', 'expiresAtLabel', 'createdAtMs'
-        ]) &&
-        hasRequiredFields([
-          'id', 'name', 'birthDate', 'accessCode', 'inviteToken',
-          'firstAccessConfirmed', 'joinedAt', 'lastAccess',
-          'progressPercent', 'status', 'planType'
-        ]) &&
-        data.id == studentId &&
-        validStringLength(data.id, 1, 128) &&
-        validStringLength(data.name, 1, 200) &&
-        validStringLength(data.birthDate, 1, 32) &&
-        validStringLength(data.accessCode, 4, 64) &&
-        validStringLength(data.inviteToken, 1, 128) &&
-        data.firstAccessConfirmed is bool &&
-        isOptionalString(data, 'activatedAt', 0, 64) &&
-        isOptionalString(data, 'termsAcceptedAt', 0, 64) &&
-        validStringLength(data.joinedAt, 1, 64) &&
-        validStringLength(data.lastAccess, 1, 128) &&
-        data.progressPercent is number &&
-        data.progressPercent >= 0 &&
-        data.progressPercent <= 100 &&
-        data.status in ['Ativo', 'Pausado'] &&
-        data.planType in ['Mensal', 'Anual', 'Vitalício'] &&
-        isOptionalString(data, 'expiresAtIso', 0, 64) &&
-        isOptionalString(data, 'expiresAtLabel', 0, 128) &&
-        isOptionalNumber(data, 'createdAtMs', 0, 9999999999999);
-    }
-
-    function isValidOccurrence(data, occurrenceId) {
-      return hasOnlyAllowedFields([
-          'id', 'studentId', 'studentName', 'feeling', 'text',
-          'createdAt', 'createdAtMs', 'reviewedByPsychologist'
-        ]) &&
-        hasRequiredFields([
-          'id', 'studentId', 'studentName', 'feeling', 'text',
-          'createdAt', 'reviewedByPsychologist'
-        ]) &&
-        data.id == occurrenceId &&
-        validStringLength(data.id, 1, 128) &&
-        validStringLength(data.studentId, 1, 128) &&
-        validStringLength(data.studentName, 0, 200) &&
-        validStringLength(data.feeling, 0, 120) &&
-        validStringLength(data.text, 1, 5000) &&
-        validStringLength(data.createdAt, 1, 80) &&
-        isOptionalNumber(data, 'createdAtMs', 0, 9999999999999) &&
-        data.reviewedByPsychologist is bool;
-    }
-
-    function isValidStudentProgress(data) {
-      return hasOnlyAllowedFields([
-          'completedLessonIds', 'favoriteCourseIds', 'favoriteBookIds',
-          'lastWatched', 'bookBookmarks'
-        ]) &&
-        hasRequiredFields([
-          'completedLessonIds', 'favoriteCourseIds', 'favoriteBookIds',
-          'lastWatched', 'bookBookmarks'
-        ]) &&
-        data.completedLessonIds is list &&
-        data.completedLessonIds.size() <= 2000 &&
-        data.favoriteCourseIds is list &&
-        data.favoriteCourseIds.size() <= 500 &&
-        data.favoriteBookIds is list &&
-        data.favoriteBookIds.size() <= 500 &&
-        data.lastWatched is map &&
-        data.lastWatched.keys().hasAll(['courseId', 'moduleId', 'lessonId']) &&
-        data.lastWatched.keys().hasOnly(['courseId', 'moduleId', 'lessonId', 'partialOffset']) &&
-        validStringLength(data.lastWatched.courseId, 0, 128) &&
-        validStringLength(data.lastWatched.moduleId, 0, 128) &&
-        validStringLength(data.lastWatched.lessonId, 0, 128) &&
-        (!('partialOffset' in data.lastWatched) ||
-          (data.lastWatched.partialOffset is number &&
-           data.lastWatched.partialOffset >= 0 &&
-           data.lastWatched.partialOffset <= 1)) &&
-        data.bookBookmarks is map &&
-        data.bookBookmarks.size() <= 500;
-    }
-
-    function isValidCourse(data, courseId) {
-      return hasOnlyAllowedFields([
-          'id', 'title', 'subtitle', 'category', 'description',
-          'coverUrl', 'coverFileName', 'instructor', 'gentleBadge', 'modules'
-        ]) &&
-        hasRequiredFields([
-          'id', 'title', 'subtitle', 'category', 'description',
-          'coverUrl', 'instructor', 'modules'
-        ]) &&
-        data.id == courseId &&
-        validStringLength(data.id, 1, 128) &&
-        validStringLength(data.title, 1, 200) &&
-        validStringLength(data.subtitle, 0, 300) &&
-        data.category in ['Traumas & Cura', 'Autoestima & TCC', 'Timidez & Voz', 'Limites & Vínculos'] &&
-        validStringLength(data.description, 1, 5000) &&
-        validStringLength(data.coverUrl, 1, 2000) &&
-        isOptionalString(data, 'coverFileName', 0, 260) &&
-        validStringLength(data.instructor, 1, 200) &&
-        isOptionalString(data, 'gentleBadge', 0, 200) &&
-        data.modules is list &&
-        data.modules.size() <= 100;
-    }
-
-    function isValidBook(data, bookId) {
-      return hasOnlyAllowedFields([
-          'id', 'title', 'subtitle', 'author', 'pages', 'category',
-          'synopsis', 'coverTheme', 'coverUrl', 'coverFileName',
-          'fileUrl', 'pdfFileName', 'chapters'
-        ]) &&
-        hasRequiredFields([
-          'id', 'title', 'subtitle', 'author', 'pages', 'category',
-          'synopsis', 'coverTheme', 'chapters'
-        ]) &&
-        data.id == bookId &&
-        validStringLength(data.id, 1, 128) &&
-        validStringLength(data.title, 1, 200) &&
-        validStringLength(data.subtitle, 0, 300) &&
-        validStringLength(data.author, 1, 200) &&
-        data.pages is number &&
-        data.pages > 0 &&
-        data.pages <= 10000 &&
-        validStringLength(data.category, 1, 120) &&
-        validStringLength(data.synopsis, 1, 5000) &&
-        data.coverTheme in ['river-path', 'botanical-bloom', 'sun-arch', 'lotus-sanctuary', 'custom'] &&
-        isOptionalString(data, 'coverUrl', 0, 2000) &&
-        isOptionalString(data, 'coverFileName', 0, 260) &&
-        isOptionalString(data, 'fileUrl', 0, 2000) &&
-        isOptionalString(data, 'pdfFileName', 0, 260) &&
-        data.chapters is list &&
-        data.chapters.size() <= 200;
-    }
-
-    function isValidDailyReflection(data) {
-      return hasOnlyAllowedFields(['title', 'message', 'updatedAt', 'author']) &&
-        hasRequiredFields(['title', 'message', 'updatedAt', 'author']) &&
-        validStringLength(data.title, 1, 200) &&
-        validStringLength(data.message, 0, 5000) &&
-        validStringLength(data.updatedAt, 1, 80) &&
-        validStringLength(data.author, 1, 200);
-    }
-
-    function isValidNotification(data, notifId) {
-      return hasOnlyAllowedFields([
-          'id', 'audience', 'category', 'title', 'message', 'createdAt',
-          'createdAtMs', 'targetCourseId', 'targetBookId', 'studentName', 'readByIds'
-        ]) &&
-        hasRequiredFields([
-          'id', 'audience', 'category', 'title', 'message', 'createdAt', 'readByIds'
-        ]) &&
-        data.id == notifId &&
-        validStringLength(data.id, 1, 128) &&
-        data.audience in ['students', 'admin'] &&
-        data.category in ['reflexao', 'curso', 'livro', 'ocorrencia_aluna'] &&
-        validStringLength(data.title, 1, 200) &&
-        validStringLength(data.message, 1, 1000) &&
-        validStringLength(data.createdAt, 1, 80) &&
-        isOptionalNumber(data, 'createdAtMs', 0, 9999999999999) &&
-        isOptionalString(data, 'targetCourseId', 0, 128) &&
-        isOptionalString(data, 'targetBookId', 0, 128) &&
-        isOptionalString(data, 'studentName', 0, 200) &&
-        data.readByIds is list &&
-        data.readByIds.size() <= 2000;
-    }
-
-    // =======================================================================
-    // Collection Rules
-    // =======================================================================
-
-    // Controle interno de rate limit usado exclusivamente pelo Firebase Admin SDK (/api)
-    match /_securityRateLimits/{docId} {
-      allow read, write: if false;
-    }
-
-    // Lista de alunas, códigos e datas de nascimento: acesso exclusivo da Psicóloga Admin
+    // Alunas:
+    // - Cada aluna só pode ler o PRÓPRIO documento (get) para saber seus cursos/livros liberados.
+    // - Listagem, criação, edição e exclusão são ESTRITAMENTE exclusivas da Admin.
     match /students/{studentId} {
-      allow read, delete: if isAdmin();
-      allow create: if isAdmin() && isValidStudentRecord(request.resource.data, studentId);
-      allow update: if isAdmin()
-        && isValidStudentRecord(request.resource.data, studentId)
-        && areImmutableFieldsUnchanged(['id']);
+      allow get: if isAdmin() || isOwner(studentId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
     }
 
-    // Ocorrências ("Como você está se sentindo hoje?" / Caderno Livre):
-    // Aluna só cria e lê/exclui os PRÓPRIOS relatos; Admin lê todos e alterna reviewedByPsychologist.
-    match /occurrences/{occurrenceId} {
-      allow read: if isAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
-      allow create: if isSignedIn()
-        && isValidOccurrence(request.resource.data, occurrenceId)
-        && request.resource.data.studentId == request.auth.uid
-        && request.resource.data.reviewedByPsychologist == false;
-      allow update: if isAdmin()
-        && isValidOccurrence(request.resource.data, occurrenceId)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reviewedByPsychologist']);
-      allow delete: if isAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
-    }
-
-    // Progresso de aulas, favoritos e marcadores de leitura individuais de cada aluna
-    match /studentProgress/{studentId} {
-      allow read, delete: if isAdmin() || isOwner(studentId);
-      allow create, update: if (isAdmin() || isOwner(studentId))
-        && isValidStudentProgress(request.resource.data);
-    }
-
-    // Cursos, Livros e Reflexões do Dia: leitura autenticada, escrita apenas Admin
+    // Vitrine de Cursos (metadados públicos para qualquer usuária autenticada)
     match /courses/{courseId} {
       allow read: if isSignedIn();
-      allow create: if isAdmin() && isValidCourse(request.resource.data, courseId);
-      allow update: if isAdmin()
-        && isValidCourse(request.resource.data, courseId)
-        && areImmutableFieldsUnchanged(['id']);
-      allow delete: if isAdmin();
+      allow create, update, delete: if isAdmin();
+
+      // Conteúdo privado do curso (links de vídeo YouTube e materiais de apoio)
+      match /lessons/{lessonId} {
+        allow read: if isAdmin() || hasActiveCourseAccess(courseId);
+        allow create, update, delete: if isAdmin();
+      }
     }
 
+    // Livros digitais e Reflexões do Dia: leitura autenticada, escrita apenas Admin
     match /books/{bookId} {
       allow read: if isSignedIn();
-      allow create: if isAdmin() && isValidBook(request.resource.data, bookId);
-      allow update: if isAdmin()
-        && isValidBook(request.resource.data, bookId)
-        && areImmutableFieldsUnchanged(['id']);
-      allow delete: if isAdmin();
+      allow create, update, delete: if isAdmin();
     }
 
     match /dailyReflections/{docId} {
       allow read: if isSignedIn();
-      allow create, update: if isAdmin() && isValidDailyReflection(request.resource.data);
-      allow delete: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Ocorrências ("Como você está se sentindo hoje?"):
+    // Aluna só cria e lê/exclui os PRÓPRIOS relatos; Admin lê todos e alterna reviewedByPsychologist.
+    match /occurrences/{occurrenceId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.reviewedByPsychologist == false;
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reviewedByPsychologist']);
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+    }
+
+    // Progresso de aulas, favoritos e marcadores individuais
+    match /studentProgress/{studentId} {
+      allow read, write, delete: if isAdmin() || isOwner(studentId);
     }
 
     // Notificações bidirecionais entre Dra. Fernanda e Alunas
     match /notifications/{notifId} {
       allow read: if isAdmin() || (isSignedIn() && resource.data.audience == 'students');
-      allow create: if isValidNotification(request.resource.data, notifId) && (
-        (
-          isAdmin() &&
-          request.resource.data.audience == 'students' &&
-          request.resource.data.readByIds.size() == 0
-        ) ||
-        (
-          isSignedIn() &&
-          !isAdmin() &&
-          request.resource.data.audience == 'admin' &&
-          request.resource.data.category == 'ocorrencia_aluna' &&
-          request.resource.data.readByIds.size() == 0
-        )
+      allow create: if (
+        isAdmin() &&
+        request.resource.data.audience == 'students'
+      ) || (
+        isSignedIn() &&
+        !isAdmin() &&
+        request.resource.data.audience == 'admin' &&
+        request.resource.data.category == 'ocorrencia_aluna'
       );
-      allow update: if isValidNotification(request.resource.data, notifId) && (
-        isAdmin() ||
-        (
-          isSignedIn() &&
-          resource.data.audience == 'students' &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readByIds']) &&
-          request.resource.data.readByIds.hasAll(resource.data.readByIds) &&
-          request.auth.uid in request.resource.data.readByIds &&
-          (
-            (request.auth.uid in resource.data.readByIds &&
-             request.resource.data.readByIds.size() == resource.data.readByIds.size()) ||
-            (!(request.auth.uid in resource.data.readByIds) &&
-             request.resource.data.readByIds.size() == resource.data.readByIds.size() + 1)
-          )
-        )
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.audience == 'students' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readByIds']) &&
+        request.resource.data.readByIds.hasAll(resource.data.readByIds) &&
+        request.auth.uid in request.resource.data.readByIds
       );
       allow delete: if isAdmin();
     }

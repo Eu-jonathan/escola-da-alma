@@ -1,335 +1,394 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Clock,
-  Download,
+  Circle,
   FileText,
+  Film,
   Heart,
-  NotebookPen,
-  PlayCircle,
+  Lock,
+  PenLine,
+  Play,
   Sparkles,
 } from 'lucide-react';
+import { LockedCourseModal } from '../components/common/LockedCourseModal';
 import { ResolvedImage } from '../components/common/ResolvedImage';
 import { useApp } from '../context/AppContext';
 import { toYoutubeNoCookieEmbed } from '../services/authService';
-import { SupportMaterial } from '../types';
+import { dataService } from '../services/dataService';
+import { Course, CourseLesson } from '../types';
 
 export const CoursesPage: React.FC = () => {
   const {
+    categories,
     courses,
     progress,
-    selectedCourseView,
+    selectedCourseId,
+    selectedLessonId,
+    isCourseUnlocked,
     openCoursePlayer,
     closeCoursePlayer,
     toggleLessonComplete,
-    markLastWatched,
     toggleFavoriteCourse,
+    setLastWatched,
+    getCourseProgress,
     openNotebookModal,
-    getCourseStats,
   } = useApp();
 
-  const [categoryFilter, setCategoryFilter] = useState<string>('Todos');
-  const [expandedModuleIds, setExpandedModuleIds] = useState<string[]>([]);
-  const [showVideoPlayer, setShowVideoPlayer] = useState(false);
+  const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
+  const [lessonTab, setLessonTab] = useState<'materiais' | 'resumo'>('materiais');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('todas');
+  const [lockedCourseModal, setLockedCourseModal] = useState<Course | null>(null);
 
-  const selectedCourse = courses.find((c) => c.id === selectedCourseView?.courseId);
-  const selectedModule =
-    selectedCourse?.modules.find((m) => m.id === selectedCourseView?.moduleId) ??
-    selectedCourse?.modules[0];
-  const selectedLesson =
-    selectedModule?.lessons.find((l) => l.id === selectedCourseView?.lessonId) ??
-    selectedModule?.lessons[0];
+  const [lessons, setLessons] = useState<CourseLesson[]>([]);
+  const [lessonsLoading, setLessonsLoading] = useState(false);
+  const [lessonsError, setLessonsError] = useState<string | null>(null);
 
+  const categoryMap = useMemo(() => {
+    const map = new Map<string, string>();
+    categories.forEach((cat) => map.set(cat.id, cat.name));
+    return map;
+  }, [categories]);
+
+  const activeCourse = courses.find((c) => c.id === selectedCourseId);
+  const activeCourseUnlocked = activeCourse
+    ? isCourseUnlocked(activeCourse.id)
+    : false;
+
+  // Carrega aulas privadas SOMENTE quando o curso estiver liberado (ou Admin)
   useEffect(() => {
-    if (selectedModule) {
-      setExpandedModuleIds((prev) =>
-        prev.includes(selectedModule.id) ? prev : [...prev, selectedModule.id]
+    if (!activeCourse || !activeCourseUnlocked) {
+      setLessons([]);
+      setLessonsError(null);
+      return;
+    }
+
+    setLessonsLoading(true);
+    setLessonsError(null);
+
+    const unsub = dataService.subscribeCourseLessons(
+      activeCourse.id,
+      (data) => {
+        setLessons(data);
+        setLessonsLoading(false);
+      },
+      () => {
+        setLessonsError(
+          'Não foi possível carregar as aulas deste curso agora. Verifique sua permissão de acesso.'
+        );
+        setLessonsLoading(false);
+      }
+    );
+
+    return () => unsub();
+  }, [activeCourse?.id, activeCourseUnlocked]);
+
+  const groupedModules = useMemo(() => {
+    const map = new Map<string, { id: string; title: string; lessons: CourseLesson[] }>();
+    lessons.forEach((lesson) => {
+      const existing = map.get(lesson.moduleId);
+      if (existing) {
+        existing.lessons.push(lesson);
+      } else {
+        map.set(lesson.moduleId, {
+          id: lesson.moduleId,
+          title: lesson.moduleTitle || 'Módulo',
+          lessons: [lesson],
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [lessons]);
+
+  const activeLesson = useMemo(() => {
+    if (lessons.length === 0) return null;
+    if (selectedLessonId) {
+      const found = lessons.find((l) => l.id === selectedLessonId);
+      if (found) return found;
+    }
+    return lessons[0];
+  }, [lessons, selectedLessonId]);
+
+  const relatedCourses = useMemo(() => {
+    if (!activeCourse) return [];
+    return courses.filter(
+      (c) => c.id !== activeCourse.id && c.categoryId === activeCourse.categoryId
+    );
+  }, [activeCourse, courses]);
+
+  const handleSelectCourse = (course: Course) => {
+    if (isCourseUnlocked(course.id)) {
+      openCoursePlayer(course.id);
+    } else {
+      setLockedCourseModal(course);
+    }
+  };
+
+  // MODO PLAYER DE AULA
+  if (activeCourse) {
+    if (!activeCourseUnlocked) {
+      return (
+        <div className="max-w-xl mx-auto py-10 space-y-4 text-center">
+          <Lock className="w-10 h-10 text-terracotta mx-auto" />
+          <h1 className="font-serif text-2xl text-graphite font-medium">
+            {activeCourse.title}
+          </h1>
+          <p className="text-sm text-graphite-muted">
+            Este curso ainda não está liberado no seu acesso atual.
+          </p>
+          <div className="flex justify-center gap-3 pt-2">
+            <button
+              onClick={() => setLockedCourseModal(activeCourse)}
+              className="px-5 py-2.5 rounded-editorial bg-terracotta text-white text-sm font-medium"
+            >
+              Quero liberar este curso
+            </button>
+            <button
+              onClick={closeCoursePlayer}
+              className="px-5 py-2.5 rounded-editorial bg-white border border-sand text-sm text-graphite-muted"
+            >
+              Voltar ao catálogo
+            </button>
+          </div>
+          <LockedCourseModal
+            course={lockedCourseModal}
+            categoryName={categoryMap.get(activeCourse.categoryId)}
+            onClose={() => setLockedCourseModal(null)}
+          />
+        </div>
       );
     }
-    if (selectedLesson) {
-      setShowVideoPlayer(false);
-    }
-  }, [selectedModule?.id, selectedLesson?.id]);
 
-  const handleToggleModule = (modId: string) => {
-    setExpandedModuleIds((prev) =>
-      prev.includes(modId) ? prev.filter((id) => id !== modId) : [...prev, modId]
-    );
-  };
-
-  const handleDownloadMaterial = (material: SupportMaterial, lessonTitle: string) => {
-    const content = [
-      'ESCOLA DA ALMA — MÉTODO FERNANDA MACHADO',
-      'Psicologia • Terapia Cognitivo-Comportamental (TCC)',
-      '--------------------------------------------------',
-      `Material: ${material.title}`,
-      `Aula: ${lessonTitle}`,
-      '',
-      material.description,
-      '',
-      'CONTEÚDO PRÁTICO:',
-      material.contentPreview,
-      '',
-      'No seu tempo: releia sempre que desejar fortalecer seu espaço seguro.',
-    ].join('\n');
-
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${material.title.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}.txt`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
-
-  // MODO PLAYER DE AULA (YOUTUBE NÃO LISTADO PRIVACY-ENHANCED)
-  if (selectedCourse && selectedModule && selectedLesson) {
-    const stats = getCourseStats(selectedCourse.id);
-    const isCompleted = progress.completedLessonIds.includes(selectedLesson.id);
-    const safeYoutubeEmbedUrl = toYoutubeNoCookieEmbed(selectedLesson.videoUrl);
-
-    const flatLessons = selectedCourse.modules.flatMap((m) =>
-      m.lessons.map((l) => ({ moduleId: m.id, lesson: l }))
-    );
-    const currentIdx = flatLessons.findIndex(
-      (item) => item.lesson.id === selectedLesson.id
-    );
-    const nextItem = currentIdx >= 0 ? flatLessons[currentIdx + 1] : undefined;
+    const stats = getCourseProgress(activeCourse);
+    const isCompleted = activeLesson
+      ? progress.completedLessonIds.includes(activeLesson.id)
+      : false;
+    const isFav = progress.favoriteCourseIds.includes(activeCourse.id);
+    const safeEmbedUrl = activeLesson?.videoUrl
+      ? toYoutubeNoCookieEmbed(activeLesson.videoUrl)
+      : '';
 
     return (
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             onClick={closeCoursePlayer}
-            className="inline-flex items-center gap-2 text-sm text-graphite-muted hover:text-sage font-medium w-fit"
+            className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-graphite-muted hover:text-sage transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Voltar para todos os cursos</span>
+            <span>Voltar aos Cursos</span>
           </button>
 
-          <div className="flex items-center gap-3 bg-white px-3.5 py-2 rounded-full border border-sand">
-            <span className="text-xs text-graphite-muted">Seu caminho neste curso:</span>
-            <div className="w-24 h-2 rounded-full bg-sand overflow-hidden">
-              <div
-                className="h-full bg-sage rounded-full transition-all"
-                style={{ width: `${stats.percent}%` }}
-              />
-            </div>
-            <span className="text-xs font-semibold text-sage">{stats.percent}%</span>
-          </div>
+          <button
+            onClick={() => toggleFavoriteCourse(activeCourse.id)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-sand text-xs font-medium text-graphite hover:border-terracotta/50 transition-colors"
+          >
+            <Heart
+              className={`w-3.5 h-3.5 text-terracotta ${
+                isFav ? 'fill-terracotta' : ''
+              }`}
+            />
+            <span>{isFav ? 'Salvo nos favoritos' : 'Favoritar curso'}</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* COLUNA DO PLAYER + DETALHES + MATERIAIS */}
-          <div className="lg:col-span-7 xl:col-span-8 space-y-5">
-            <div className="rounded-card overflow-hidden bg-graphite shadow-soft border border-sand">
-              <div className="relative aspect-video w-full bg-[#25332D]">
-                {showVideoPlayer ? (
-                  <iframe
-                    src={safeYoutubeEmbedUrl}
-                    title={selectedLesson.title}
-                    className="w-full h-full"
-                    referrerPolicy="strict-origin-when-cross-origin"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                  />
-                ) : (
-                  <div className="absolute inset-0 flex flex-col justify-between p-5 sm:p-7 text-linen bg-gradient-to-br from-[#374E44] via-[#4A665A] to-[#2F3E37]">
-                    <div className="flex items-center justify-between">
-                      <span className="px-3 py-1 rounded-full text-[11px] bg-linen/15 backdrop-blur-sm text-linen/95 font-medium">
-                        {selectedModule.title}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-xs text-linen/80">
-                        <Clock className="w-3.5 h-3.5" />
-                        {selectedLesson.duration}
-                      </span>
-                    </div>
-
-                    <div className="my-auto text-center max-w-md mx-auto">
-                      <button
-                        onClick={() => setShowVideoPlayer(true)}
-                        className="group mx-auto w-16 h-16 rounded-full bg-terracotta hover:bg-terracotta-dark text-white flex items-center justify-center shadow-lg transition-transform hover:scale-105"
-                        aria-label="Iniciar vídeo da aula"
-                      >
-                        <PlayCircle className="w-9 h-9" />
-                      </button>
-                      <h2 className="font-serif text-lg sm:text-xl text-linen mt-3.5 leading-snug">
-                        {selectedLesson.title}
-                      </h2>
-                      <p className="text-xs text-linen/75 mt-1">
-                        Toque para assistir com tranquilidade • Dra. Fernanda Machado
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[11px] text-linen/70">
-                      <span>Vídeo exclusivo em modo privado (sem rastreamento)</span>
-                      <span>Assista no seu ritmo</span>
-                    </div>
-                  </div>
-                )}
+          {/* Player e Detalhes */}
+          <div className="lg:col-span-8 space-y-5">
+            {lessonsLoading ? (
+              <div className="aspect-video rounded-card bg-sand/60 flex items-center justify-center text-sm text-graphite-muted">
+                Carregando aulas...
               </div>
-            </div>
-
-            {/* TÍTULO DA AULA + AÇÃO DE CONCLUIR + ATALHO PARA CADERNO LIVRE */}
-            <div className="bg-white rounded-card p-5 sm:p-6 border border-sand shadow-soft space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                <div>
-                  <span className="text-xs font-medium text-terracotta">
-                    {selectedCourse.title}
-                  </span>
-                  <h1 className="font-serif text-xl sm:text-2xl text-graphite font-medium mt-1">
-                    {selectedLesson.title}
-                  </h1>
+            ) : lessonsError ? (
+              <div className="p-6 rounded-card bg-terracotta-soft/60 border border-terracotta/40 text-sm text-terracotta-dark">
+                {lessonsError}
+              </div>
+            ) : activeLesson ? (
+              <>
+                <div className="rounded-card overflow-hidden bg-graphite shadow-warm border border-sand aspect-video">
+                  {safeEmbedUrl ? (
+                    <iframe
+                      key={activeLesson.id}
+                      src={safeEmbedUrl}
+                      title={activeLesson.title}
+                      className="w-full h-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-linen/80 text-sm px-6 text-center">
+                      Vídeo desta aula ainda não vinculado pela Dra. Fernanda.
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  onClick={() =>
-                    toggleLessonComplete(
-                      selectedCourse.id,
-                      selectedModule.id,
-                      selectedLesson.id
-                    )
-                  }
-                  className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-editorial text-xs sm:text-sm font-medium transition-all shrink-0 ${
-                    isCompleted
-                      ? 'bg-sage-soft text-sage border border-sage/30'
-                      : 'bg-sage hover:bg-sage-dark text-linen shadow-sm'
-                  }`}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{isCompleted ? 'Aula concluída' : 'Marcar como concluída'}</span>
-                </button>
-              </div>
-
-              <p className="text-sm text-graphite-muted leading-relaxed">
-                {selectedLesson.summary}
-              </p>
-
-              {selectedLesson.gentleNote && (
-                <div className="p-3.5 rounded-editorial bg-linen border border-sand flex items-start gap-2.5">
-                  <Sparkles className="w-4 h-4 text-terracotta shrink-0 mt-0.5" />
-                  <p className="text-xs text-graphite-muted leading-relaxed">
-                    <strong className="text-graphite font-medium">
-                      Nota de acolhimento:
-                    </strong>{' '}
-                    {selectedLesson.gentleNote}
-                  </p>
-                </div>
-              )}
-
-              <div className="pt-3 border-t border-sand/70 flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={openNotebookModal}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-linen hover:bg-sand/60 border border-sand text-xs font-medium text-graphite transition-colors"
-                >
-                  <NotebookPen className="w-3.5 h-3.5 text-terracotta" />
-                  <span>Abrir meu Caderno Livre de Anotações</span>
-                </button>
-
-                {nextItem && (
-                  <button
-                    onClick={() => {
-                      openCoursePlayer(
-                        selectedCourse.id,
-                        nextItem.moduleId,
-                        nextItem.lesson.id
-                      );
-                      markLastWatched(
-                        selectedCourse.id,
-                        nextItem.moduleId,
-                        nextItem.lesson.id
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-terracotta hover:text-terracotta-dark"
-                  >
-                    <span>Próxima aula</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {selectedLesson.materials.length > 0 && (
-              <div className="bg-white rounded-card border border-sand shadow-soft p-5 space-y-3">
-                <h3 className="font-serif text-base text-graphite font-medium">
-                  Material de apoio desta aula
-                </h3>
-                {selectedLesson.materials.map((mat) => (
-                  <div
-                    key={mat.id}
-                    className="p-4 rounded-editorial bg-linen border border-sand flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="flex items-start gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-sage-soft text-sage flex items-center justify-center shrink-0">
-                        <FileText className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h4 className="text-sm font-semibold text-graphite">
-                          {mat.title}
-                        </h4>
-                        <p className="text-xs text-graphite-muted mt-0.5">
-                          {mat.description}
-                        </p>
-                        <span className="inline-block text-[11px] text-sage font-medium mt-1">
-                          {mat.sizeLabel}
-                        </span>
-                      </div>
+                <div className="bg-white rounded-card border border-sand p-5 sm:p-6 shadow-soft space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <span className="text-[11px] uppercase tracking-[0.14em] text-sage font-semibold">
+                        {activeLesson.moduleTitle} • {activeLesson.duration}
+                      </span>
+                      <h1 className="font-serif text-xl sm:text-2xl text-graphite font-medium leading-snug">
+                        {activeLesson.title}
+                      </h1>
                     </div>
 
                     <button
-                      onClick={() =>
-                        handleDownloadMaterial(mat, selectedLesson.title)
-                      }
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-sand/50 text-sage border border-sage/25 text-xs font-medium shrink-0 transition-colors"
+                      onClick={() => toggleLessonComplete(activeLesson.id)}
+                      className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-editorial text-xs sm:text-sm font-medium shrink-0 transition-colors ${
+                        isCompleted
+                          ? 'bg-sage text-linen'
+                          : 'bg-terracotta hover:bg-terracotta-dark text-white'
+                      }`}
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Baixar guia</span>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {isCompleted ? 'Aula concluída' : 'Marcar como concluída'}
+                      </span>
                     </button>
                   </div>
-                ))}
+
+                  {activeLesson.gentleNote && (
+                    <div className="p-3.5 rounded-editorial bg-linen border border-sand flex items-start gap-2.5 text-xs text-graphite-muted">
+                      <Sparkles className="w-4 h-4 text-terracotta shrink-0 mt-0.5" />
+                      <span>{activeLesson.gentleNote}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 border-b border-sand pb-3">
+                    <button
+                      onClick={() => setLessonTab('materiais')}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                        lessonTab === 'materiais'
+                          ? 'bg-sage text-linen'
+                          : 'bg-linen text-graphite-muted hover:bg-sand/60'
+                      }`}
+                    >
+                      Material de apoio ({activeLesson.materials?.length ?? 0})
+                    </button>
+                    <button
+                      onClick={() => setLessonTab('resumo')}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                        lessonTab === 'resumo'
+                          ? 'bg-sage text-linen'
+                          : 'bg-linen text-graphite-muted hover:bg-sand/60'
+                      }`}
+                    >
+                      Sobre esta aula
+                    </button>
+                    <button
+                      onClick={openNotebookModal}
+                      className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-terracotta-soft/70 text-terracotta-dark text-xs font-medium hover:bg-terracotta hover:text-white transition-colors"
+                    >
+                      <PenLine className="w-3.5 h-3.5" />
+                      <span>Anotar</span>
+                    </button>
+                  </div>
+
+                  {lessonTab === 'materiais' ? (
+                    activeLesson.materials && activeLesson.materials.length > 0 ? (
+                      <div className="space-y-3">
+                        {activeLesson.materials.map((mat) => (
+                          <div
+                            key={mat.id}
+                            className="p-4 rounded-editorial bg-linen border border-sand space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-2 text-sm font-semibold text-graphite">
+                                <FileText className="w-4 h-4 text-sage" />
+                                {mat.title}
+                              </span>
+                              <span className="text-[11px] text-graphite-soft">
+                                {mat.sizeLabel}
+                              </span>
+                            </div>
+                            <p className="text-xs text-graphite-muted">
+                              {mat.description}
+                            </p>
+                            {mat.contentPreview && (
+                              <p className="text-xs italic text-graphite bg-white/80 p-3 rounded-xl border border-sand/60">
+                                {mat.contentPreview}
+                              </p>
+                            )}
+                            {mat.fileUrl && (
+                              <a
+                                href={mat.fileUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-block text-xs font-semibold text-terracotta hover:underline pt-1"
+                              >
+                                Abrir material →
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs sm:text-sm text-graphite-muted">
+                        Esta aula não possui anexo complementar. Aproveite para anotar suas reflexões no caderno livre.
+                      </p>
+                    )
+                  ) : (
+                    <p className="text-sm text-graphite-muted leading-relaxed">
+                      {activeLesson.summary || activeCourse.description}
+                    </p>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="bg-white rounded-card border border-sand p-8 text-center text-sm text-graphite-muted">
+                As aulas deste curso ainda estão sendo cadastradas pela Dra. Fernanda.
               </div>
             )}
           </div>
 
-          {/* COLUNA DE MÓDULOS E AULAS EXPANSÍVEIS */}
-          <aside className="lg:col-span-5 xl:col-span-4 bg-white rounded-card border border-sand shadow-soft overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-sand bg-linen/50">
-              <h3 className="font-serif text-lg text-graphite font-medium">
-                Módulos e Aulas
-              </h3>
-              <p className="text-xs text-graphite-muted mt-0.5">
-                {stats.completedLessons} de {stats.totalLessons} aulas concluídas no seu
-                tempo
-              </p>
+          {/* Lista de Módulos e Aulas */}
+          <aside className="lg:col-span-4 bg-white rounded-card border border-sand p-4 shadow-soft space-y-4">
+            <div className="space-y-2 border-b border-sand pb-3">
+              <span className="text-[10.5px] uppercase tracking-wider text-sage font-semibold">
+                {categoryMap.get(activeCourse.categoryId) || 'Curso'}
+              </span>
+              <h2 className="font-serif text-lg text-graphite font-medium leading-snug">
+                {activeCourse.title}
+              </h2>
+              <div className="flex items-center justify-between text-xs text-graphite-soft">
+                <span>
+                  {stats.completed} de {stats.total} aulas
+                </span>
+                <span className="font-semibold text-sage">{stats.percent}%</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-sand overflow-hidden">
+                <div
+                  className="h-full bg-sage rounded-full transition-all"
+                  style={{ width: `${stats.percent}%` }}
+                />
+              </div>
             </div>
 
-            <div className="divide-y divide-sand">
-              {selectedCourse.modules.map((mod) => {
-                const isOpen = expandedModuleIds.includes(mod.id);
-                const modCompleted = mod.lessons.filter((l) =>
-                  progress.completedLessonIds.includes(l.id)
-                ).length;
-
+            <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+              {groupedModules.map((mod) => {
+                const isOpen = expandedModules[mod.id] ?? true;
                 return (
-                  <div key={mod.id}>
+                  <div
+                    key={mod.id}
+                    className="rounded-editorial border border-sand overflow-hidden"
+                  >
                     <button
-                      onClick={() => handleToggleModule(mod.id)}
-                      className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-linen/70 transition-colors"
+                      type="button"
+                      onClick={() =>
+                        setExpandedModules((prev) => ({
+                          ...prev,
+                          [mod.id]: !isOpen,
+                        }))
+                      }
+                      className="w-full px-3.5 py-2.5 bg-linen flex items-center justify-between gap-2 text-left"
                     >
-                      <div className="min-w-0">
-                        <p className="text-xs sm:text-[13px] font-semibold text-graphite leading-snug">
-                          {mod.title}
-                        </p>
-                        <p className="text-[11px] text-graphite-soft mt-0.5">
-                          {modCompleted}/{mod.lessons.length} aulas concluídas
-                        </p>
-                      </div>
+                      <span className="text-xs font-semibold text-graphite">
+                        {mod.title}
+                      </span>
                       {isOpen ? (
                         <ChevronUp className="w-4 h-4 text-graphite-soft shrink-0" />
                       ) : (
@@ -338,39 +397,38 @@ export const CoursesPage: React.FC = () => {
                     </button>
 
                     {isOpen && (
-                      <div className="bg-linen/45 px-2.5 pb-2.5 space-y-1">
+                      <div className="divide-y divide-sand/70">
                         {mod.lessons.map((lesson) => {
-                          const active = lesson.id === selectedLesson.id;
                           const done = progress.completedLessonIds.includes(lesson.id);
+                          const current = activeLesson?.id === lesson.id;
+
                           return (
                             <button
                               key={lesson.id}
-                              onClick={() =>
-                                openCoursePlayer(selectedCourse.id, mod.id, lesson.id)
-                              }
-                              className={`w-full p-2.5 rounded-xl flex items-start gap-2.5 text-left transition-colors ${
-                                active
-                                  ? 'bg-terracotta-soft/75 text-graphite border border-terracotta/30'
-                                  : 'hover:bg-sand/50 text-graphite-muted'
+                              type="button"
+                              onClick={() => {
+                                openCoursePlayer(activeCourse.id, lesson.id);
+                                setLastWatched(
+                                  activeCourse.id,
+                                  lesson.moduleId,
+                                  lesson.id
+                                );
+                              }}
+                              className={`w-full px-3.5 py-2.5 flex items-start gap-2.5 text-left transition-colors ${
+                                current
+                                  ? 'bg-terracotta-soft/50'
+                                  : 'bg-white hover:bg-linen/70'
                               }`}
                             >
-                              <div className="mt-0.5 shrink-0">
-                                {done ? (
-                                  <CheckCircle2 className="w-4 h-4 text-sage" />
-                                ) : (
-                                  <PlayCircle
-                                    className={`w-4 h-4 ${
-                                      active ? 'text-terracotta' : 'text-graphite-soft'
-                                    }`}
-                                  />
-                                )}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <p
-                                  className={`text-xs leading-snug ${
-                                    active ? 'font-semibold text-graphite' : 'font-medium'
-                                  }`}
-                                >
+                              {done ? (
+                                <CheckCircle2 className="w-4 h-4 text-sage shrink-0 mt-0.5" />
+                              ) : current ? (
+                                <Play className="w-4 h-4 text-terracotta fill-terracotta shrink-0 mt-0.5" />
+                              ) : (
+                                <Circle className="w-4 h-4 text-sand-dark shrink-0 mt-0.5" />
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-xs font-medium text-graphite leading-snug">
                                   {lesson.title}
                                 </p>
                                 <span className="text-[10.5px] text-graphite-soft">
@@ -388,134 +446,269 @@ export const CoursesPage: React.FC = () => {
             </div>
           </aside>
         </div>
+
+        {/* Cursos Relacionados (mesma categoria) */}
+        {relatedCourses.length > 0 && (
+          <section className="space-y-3.5 pt-4 border-t border-sand">
+            <h2 className="font-serif text-xl text-graphite font-medium">
+              Cursos relacionados
+            </h2>
+            <div className="flex gap-4 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
+              {relatedCourses.map((course) => {
+                const unlocked = isCourseUnlocked(course.id);
+                const courseStats = getCourseProgress(course);
+                return (
+                  <article
+                    key={course.id}
+                    onClick={() => handleSelectCourse(course)}
+                    className="w-[248px] shrink-0 snap-start bg-white rounded-card border border-sand overflow-hidden shadow-soft hover:shadow-warm transition-all cursor-pointer"
+                  >
+                    <div className="relative h-32 bg-sand">
+                      {course.coverUrl && (
+                        <ResolvedImage
+                          uri={course.coverUrl}
+                          alt={course.title}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      {!unlocked && (
+                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-graphite/80 text-linen text-[10px] font-medium inline-flex items-center gap-1">
+                          <Lock className="w-3 h-3" />
+                          Bloqueado
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-3.5 space-y-1">
+                      <h3 className="font-serif text-sm font-medium text-graphite line-clamp-2">
+                        {course.title}
+                      </h3>
+                      <p className="text-[11px] text-graphite-soft">
+                        {courseStats.total} aulas
+                      </p>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        <LockedCourseModal
+          course={lockedCourseModal}
+          categoryName={
+            lockedCourseModal ? categoryMap.get(lockedCourseModal.categoryId) : undefined
+          }
+          onClose={() => setLockedCourseModal(null)}
+        />
       </div>
     );
   }
 
-  // MODO CATÁLOGO DE CURSOS
-  const categories = [
-    'Todos',
-    'Traumas & Cura',
-    'Autoestima & TCC',
-    'Timidez & Voz',
-    'Limites & Vínculos',
-    'Favoritos',
-  ];
+  // CATÁLOGO EM FILEIRAS POR CATEGORIA (ESTILO NETFLIX)
+  const visibleGroups =
+    selectedCategoryId === 'todas'
+      ? categories
+          .map((cat) => ({
+            id: cat.id,
+            name: cat.name,
+            description: cat.description,
+            items: courses.filter((c) => c.categoryId === cat.id),
+          }))
+          .filter((g) => g.items.length > 0)
+      : [
+          {
+            id: selectedCategoryId,
+            name: categoryMap.get(selectedCategoryId) || 'Cursos',
+            description: categories.find((c) => c.id === selectedCategoryId)
+              ?.description,
+            items: courses.filter((c) => c.categoryId === selectedCategoryId),
+          },
+        ];
 
-  const filteredCourses = courses.filter((course) => {
-    if (categoryFilter === 'Todos') return true;
-    if (categoryFilter === 'Favoritos') {
-      return progress.favoriteCourseIds.includes(course.id);
-    }
-    return course.category === categoryFilter;
-  });
+  const uncategorizedCourses =
+    selectedCategoryId === 'todas'
+      ? courses.filter((c) => !c.categoryId || !categoryMap.has(c.categoryId))
+      : [];
+
+  if (uncategorizedCourses.length > 0) {
+    visibleGroups.push({
+      id: 'geral',
+      name: 'Outros Percursos',
+      description: undefined,
+      items: uncategorizedCourses,
+    });
+  }
 
   return (
     <div className="space-y-6">
-      <header>
+      <header className="space-y-1.5">
         <span className="text-[11px] uppercase tracking-[0.16em] text-sage font-semibold">
-          Percursos Guiados • TCC
+          Acervo em Vídeo
         </span>
-        <h1 className="font-serif text-2xl sm:text-3xl text-graphite font-medium mt-1">
-          Cursos &amp; Jornadas Terapêuticas
+        <h1 className="font-serif text-2xl sm:text-3xl text-graphite font-medium">
+          Catálogo de Cursos
         </h1>
-        <p className="text-sm text-graphite-muted mt-1.5 max-w-2xl">
-          No seu tempo: escolha o tema que conversa com o seu momento atual. Sempre que quiser registrar algo, toque em “Anotar livre” no topo da tela.
+        <p className="text-sm text-graphite-muted max-w-2xl">
+          Explore as jornadas da Escola da Alma organizadas por tema. Cursos liberados abrem imediatamente; os demais podem ser solicitados direto com a Dra. Fernanda.
         </p>
       </header>
 
-      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-        {categories.map((cat) => {
-          const active = categoryFilter === cat;
-          return (
+      {/* Filtro rápido de categorias */}
+      {categories.length > 0 && (
+        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+          <button
+            onClick={() => setSelectedCategoryId('todas')}
+            className={`px-4 py-2 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+              selectedCategoryId === 'todas'
+                ? 'bg-sage text-linen'
+                : 'bg-white border border-sand text-graphite-muted hover:border-sage'
+            }`}
+          >
+            Todas as categorias
+          </button>
+          {categories.map((cat) => (
             <button
-              key={cat}
-              onClick={() => setCategoryFilter(cat)}
-              className={`px-3.5 py-2 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
-                active
-                  ? 'bg-sage text-linen shadow-sm'
-                  : 'bg-white text-graphite-muted border border-sand hover:bg-sand/50'
+              key={cat.id}
+              onClick={() => setSelectedCategoryId(cat.id)}
+              className={`px-4 py-2 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                selectedCategoryId === cat.id
+                  ? 'bg-sage text-linen'
+                  : 'bg-white border border-sand text-graphite-muted hover:border-sage'
               }`}
             >
-              {cat}
+              {cat.name}
             </button>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {filteredCourses.map((course) => {
-          const stats = getCourseStats(course.id);
-          const isFav = progress.favoriteCourseIds.includes(course.id);
-
-          return (
-            <article
-              key={course.id}
-              className="bg-white rounded-card border border-sand shadow-soft hover:shadow-warm transition-all overflow-hidden flex flex-col"
-            >
-              <div className="relative h-44 bg-sand overflow-hidden">
-                <ResolvedImage
-                  uri={course.coverUrl}
-                  alt={course.title}
-                  className="w-full h-full object-cover"
-                />
-                <span className="absolute top-3 left-3 px-3 py-1 rounded-full text-[11px] font-medium bg-linen/95 text-sage">
-                  {course.category}
-                </span>
-                <button
-                  onClick={() => toggleFavoriteCourse(course.id)}
-                  aria-label="Salvar nos favoritos"
-                  className="absolute top-3 right-3 w-8 h-8 rounded-full bg-linen/90 flex items-center justify-center text-terracotta hover:scale-105 transition-transform"
-                >
-                  <Heart className={`w-4 h-4 ${isFav ? 'fill-terracotta' : ''}`} />
-                </button>
-              </div>
-
-              <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+      {courses.length === 0 ? (
+        <div className="bg-white rounded-card border border-sand p-10 text-center space-y-2 shadow-soft">
+          <Film className="w-8 h-8 text-sage/60 mx-auto" />
+          <h2 className="font-serif text-xl text-graphite font-medium">
+            Nenhum curso publicado ainda
+          </h2>
+          <p className="text-sm text-graphite-muted max-w-md mx-auto">
+            Assim que a Dra. Fernanda cadastrar os primeiros cursos no painel administrativo, eles aparecerão aqui em fileiras por categoria.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-8">
+          {visibleGroups.map((group) => (
+            <section key={group.id} className="space-y-3">
+              <div className="flex items-end justify-between gap-2">
                 <div>
-                  {course.gentleBadge && (
-                    <p className="text-[11.5px] text-terracotta font-medium mb-1">
-                      {course.gentleBadge}
+                  <h2 className="font-serif text-xl sm:text-2xl text-graphite font-medium">
+                    {group.name}
+                  </h2>
+                  {group.description && (
+                    <p className="text-xs text-graphite-muted mt-0.5">
+                      {group.description}
                     </p>
                   )}
-                  <h2 className="font-serif text-xl text-graphite font-medium leading-snug">
-                    {course.title}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-graphite-muted mt-2 leading-relaxed line-clamp-3">
-                    {course.description}
-                  </p>
                 </div>
-
-                <div className="space-y-3 pt-2 border-t border-sand/70">
-                  <div className="flex items-center justify-between text-xs text-graphite-muted">
-                    <span className="inline-flex items-center gap-1.5">
-                      <BookOpen className="w-3.5 h-3.5 text-sage" />
-                      {course.modules.length} módulos • {stats.totalLessons} aulas
-                    </span>
-                    <span className="font-medium text-sage">
-                      {stats.percent}% concluído
-                    </span>
-                  </div>
-
-                  <div className="h-2 rounded-full bg-sand overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-sage transition-all"
-                      style={{ width: `${stats.percent}%` }}
-                    />
-                  </div>
-
-                  <button
-                    onClick={() => openCoursePlayer(course.id)}
-                    className="w-full py-2.5 px-4 rounded-editorial bg-sage hover:bg-sage-dark text-linen text-xs sm:text-sm font-medium transition-colors"
-                  >
-                    {stats.percent > 0 ? 'Continuar assistindo' : 'Começar com calma'}
-                  </button>
-                </div>
+                <span className="text-xs text-graphite-soft inline-flex items-center gap-0.5 shrink-0">
+                  {group.items.length} curso{group.items.length === 1 ? '' : 's'}
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </span>
               </div>
-            </article>
-          );
-        })}
-      </div>
+
+              <div className="flex gap-4 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
+                {group.items.map((course) => {
+                  const unlocked = isCourseUnlocked(course.id);
+                  const stats = getCourseProgress(course);
+                  const isFav = progress.favoriteCourseIds.includes(course.id);
+
+                  return (
+                    <article
+                      key={course.id}
+                      onClick={() => handleSelectCourse(course)}
+                      className="w-[260px] sm:w-[290px] shrink-0 snap-start bg-white rounded-card border border-sand overflow-hidden shadow-soft hover:shadow-warm transition-all flex flex-col cursor-pointer group"
+                    >
+                      <div className="relative h-40 bg-sand overflow-hidden">
+                        {course.coverUrl ? (
+                          <ResolvedImage
+                            uri={course.coverUrl}
+                            alt={course.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-gradient-to-br from-sage-soft to-sand flex items-center justify-center">
+                            <Film className="w-8 h-8 text-sage/40" />
+                          </div>
+                        )}
+
+                        {!unlocked ? (
+                          <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-graphite/80 text-linen text-[11px] font-medium inline-flex items-center gap-1 backdrop-blur-sm">
+                            <Lock className="w-3 h-3" />
+                            Bloqueado
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavoriteCourse(course.id);
+                            }}
+                            className="absolute top-3 right-3 p-2 rounded-full bg-linen/90 text-terracotta hover:bg-white transition-colors"
+                          >
+                            <Heart
+                              className={`w-3.5 h-3.5 ${
+                                isFav ? 'fill-terracotta' : ''
+                              }`}
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                        <div>
+                          <h3 className="font-serif text-base sm:text-lg text-graphite font-medium leading-snug line-clamp-2">
+                            {course.title}
+                          </h3>
+                          <p className="text-xs text-graphite-muted mt-1 line-clamp-2">
+                            {course.description}
+                          </p>
+                        </div>
+
+                        {unlocked ? (
+                          <div className="space-y-1.5">
+                            <div className="flex justify-between text-[11px] text-graphite-soft">
+                              <span>{stats.total} aulas</span>
+                              <span className="font-semibold text-sage">
+                                {stats.percent}%
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-sand overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-sage"
+                                style={{ width: `${stats.percent}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-xs font-medium text-terracotta inline-flex items-center gap-1">
+                            <Lock className="w-3.5 h-3.5" />
+                            Quero liberar este curso
+                          </span>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      <LockedCourseModal
+        course={lockedCourseModal}
+        categoryName={
+          lockedCourseModal ? categoryMap.get(lockedCourseModal.categoryId) : undefined
+        }
+        onClose={() => setLockedCourseModal(null)}
+      />
     </div>
   );
 };

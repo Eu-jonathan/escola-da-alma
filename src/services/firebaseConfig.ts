@@ -1,7 +1,6 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import { Auth, getAuth } from 'firebase/auth';
 import { Firestore, getFirestore } from 'firebase/firestore';
-import { FirebaseStorage, getStorage } from 'firebase/storage';
 
 export interface FirebaseEnvConfig {
   apiKey: string;
@@ -23,7 +22,9 @@ export const firebaseEnvConfig: FirebaseEnvConfig = {
 
 export const FIRESTORE_COLLECTIONS = {
   STUDENTS: 'students',
+  CATEGORIES: 'categories',
   COURSES: 'courses',
+  LESSONS_SUBCOLLECTION: 'lessons',
   BOOKS: 'books',
   DAILY_REFLECTIONS: 'dailyReflections',
   OCCURRENCES: 'occurrences',
@@ -42,19 +43,16 @@ export function isFirebaseConfigured(): boolean {
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
-let storageInstance: FirebaseStorage | null = null;
 
 if (isFirebaseConfigured()) {
   appInstance =
     getApps().length > 0 ? getApps()[0] : initializeApp(firebaseEnvConfig);
   authInstance = getAuth(appInstance);
   dbInstance = getFirestore(appInstance);
-  storageInstance = getStorage(appInstance);
 }
 
 export {
   appInstance as firebaseApp,
   authInstance as firebaseAuth,
   dbInstance as firestoreDb,
-  storageInstance as firebaseStorage,
 };

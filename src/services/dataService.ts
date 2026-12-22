@@ -12,18 +12,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
-  INITIAL_BOOKS,
-  INITIAL_COURSES,
-  INITIAL_DAILY_REFLECTION,
-  INITIAL_FREE_NOTES,
-  INITIAL_JOURNAL_ENTRIES,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_PROGRESS,
-  INITIAL_STUDENTS,
-} from '../data/mockData';
-import {
+  AccessPlanType,
   AppNotification,
   Course,
+  CourseCategory,
+  CourseLesson,
   DailyReflection,
   DigitalBook,
   StudentFreeNote,
@@ -34,56 +27,36 @@ import {
 } from '../types';
 import { toYoutubeNoCookieEmbed } from './authService';
 import {
+  firebaseAuth,
   FIRESTORE_COLLECTIONS,
   firestoreDb,
   isFirebaseConfigured,
 } from './firebaseConfig';
 
-export const STORAGE_KEYS = {
-  COURSES: 'escola_alma_courses_v1',
-  BOOKS: 'escola_alma_books_v1',
-  PROGRESS: 'escola_alma_progress_v2',
-  JOURNAL_PREFIX: 'escola_alma_journal_private_v2',
-  STUDENTS: 'escola_alma_students_v3',
-  FREE_NOTES: 'escola_alma_free_notes_v1',
-  DAILY_REFLECTION: 'escola_alma_daily_reflection_v1',
-  NOTIFICATIONS: 'escola_alma_notifications_v1',
-} as const;
+const JOURNAL_STORAGE_PREFIX = 'escola_alma_journal_private_v2';
+
+export const EMPTY_DAILY_REFLECTION: DailyReflection = {
+  title: 'Reflexão do Dia',
+  message: '',
+  updatedAt: '',
+  author: 'Dra. Fernanda Machado',
+};
+
+export const EMPTY_PROGRESS: StudentProgressState = {
+  completedLessonIds: [],
+  favoriteCourseIds: [],
+  favoriteBookIds: [],
+  lastWatched: {
+    courseId: '',
+    moduleId: '',
+    lessonId: '',
+    partialOffset: 0,
+  },
+  bookBookmarks: {},
+};
 
 function sanitizeForFirestore<T>(obj: T): T {
   return JSON.parse(JSON.stringify(obj)) as T;
-}
-
-function normalizeCourseVideos(course: Course): Course {
-  return {
-    ...course,
-    modules: course.modules.map((m) => ({
-      ...m,
-      lessons: m.lessons.map((l) => ({
-        ...l,
-        videoUrl: toYoutubeNoCookieEmbed(l.videoUrl),
-        videoSource: 'external',
-      })),
-    })),
-  };
-}
-
-function readLocal<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocal<T>(key: string, data: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(data));
-  } catch {
-    // ignore storage quota errors
-  }
 }
 
 export const dataService = {
@@ -91,101 +64,126 @@ export const dataService = {
   // DIÁRIO PRÁTICO DE TCC (SEMPRE PRIVADO NO DISPOSITIVO DA PRÓPRIA ALUNA)
   // =========================================================================
   getJournalEntries(userId = 'local'): TccJournalEntry[] {
-    const key = `${STORAGE_KEYS.JOURNAL_PREFIX}_${userId}`;
-    return readLocal<TccJournalEntry[]>(
-      key,
-      import.meta.env.DEV ? INITIAL_JOURNAL_ENTRIES : []
-    );
+    try {
+      const raw = localStorage.getItem(`${JOURNAL_STORAGE_PREFIX}_${userId}`);
+      if (!raw) return [];
+      return JSON.parse(raw) as TccJournalEntry[];
+    } catch {
+      return [];
+    }
   },
 
   saveJournalEntries(entries: TccJournalEntry[], userId = 'local'): void {
-    const key = `${STORAGE_KEYS.JOURNAL_PREFIX}_${userId}`;
-    writeLocal(key, entries);
-  },
-
-  // =========================================================================
-  // SEED INICIAL DO CATÁLOGO QUANDO A DRA. FERNANDA ENTRA NO FIRESTORE VAZIO
-  // =========================================================================
-  async ensureInitialCatalogSeeded(): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) return;
     try {
-      const [coursesSnap, booksSnap, reflSnap] = await Promise.all([
-        getDocs(collection(firestoreDb, FIRESTORE_COLLECTIONS.COURSES)),
-        getDocs(collection(firestoreDb, FIRESTORE_COLLECTIONS.BOOKS)),
-        getDocs(collection(firestoreDb, FIRESTORE_COLLECTIONS.DAILY_REFLECTIONS)),
-      ]);
-
-      const batch = writeBatch(firestoreDb);
-      let hasWrites = false;
-
-      if (coursesSnap.empty) {
-        INITIAL_COURSES.forEach((course) => {
-          const clean = sanitizeForFirestore(normalizeCourseVideos(course));
-          batch.set(
-            doc(firestoreDb!, FIRESTORE_COLLECTIONS.COURSES, clean.id),
-            clean
-          );
-          hasWrites = true;
-        });
-      }
-
-      if (booksSnap.empty) {
-        INITIAL_BOOKS.forEach((book) => {
-          const clean = sanitizeForFirestore(book);
-          batch.set(doc(firestoreDb!, FIRESTORE_COLLECTIONS.BOOKS, clean.id), clean);
-          hasWrites = true;
-        });
-      }
-
-      if (reflSnap.empty) {
-        batch.set(
-          doc(firestoreDb, FIRESTORE_COLLECTIONS.DAILY_REFLECTIONS, 'current'),
-          sanitizeForFirestore(INITIAL_DAILY_REFLECTION)
-        );
-        hasWrites = true;
-      }
-
-      if (hasWrites) {
-        await batch.commit();
-      }
-    } catch (err) {
-      console.warn('[dataService] Seed inicial ignorado:', err);
+      localStorage.setItem(
+        `${JOURNAL_STORAGE_PREFIX}_${userId}`,
+        JSON.stringify(entries)
+      );
+    } catch {
+      // ignore storage quota errors
     }
   },
 
   // =========================================================================
   // ASSINATURAS EM TEMPO REAL (FIRESTORE onSnapshot)
   // =========================================================================
+  subscribeCategories(onData: (categories: CourseCategory[]) => void): () => void {
+    if (!isFirebaseConfigured() || !firestoreDb) {
+      onData([]);
+      return () => {};
+    }
+
+    return onSnapshot(
+      collection(firestoreDb, FIRESTORE_COLLECTIONS.CATEGORIES),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as CourseCategory), id: d.id }))
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        onData(items);
+      },
+      (err) => console.warn('[Firestore categories]', err)
+    );
+  },
+
   subscribeCourses(onData: (courses: Course[]) => void): () => void {
     if (!isFirebaseConfigured() || !firestoreDb) {
-      onData(
-        readLocal(STORAGE_KEYS.COURSES, INITIAL_COURSES).map(normalizeCourseVideos)
-      );
+      onData([]);
       return () => {};
     }
 
     return onSnapshot(
       collection(firestoreDb, FIRESTORE_COLLECTIONS.COURSES),
       (snap) => {
-        const items = snap.docs.map((d) =>
-          normalizeCourseVideos(d.data() as Course)
-        );
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Course), id: d.id }))
+          .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
         onData(items);
       },
       (err) => console.warn('[Firestore courses]', err)
     );
   },
 
+  /**
+   * Busca as aulas privadas (`courses/{courseId}/lessons/{lessonId}`).
+   * Protegida pelo Firestore Rules: só retorna se for Admin ou aluna ativa com acesso ao curso.
+   */
+  async fetchCourseLessons(courseId: string): Promise<CourseLesson[]> {
+    if (!isFirebaseConfigured() || !firestoreDb || !courseId) return [];
+    const snap = await getDocs(
+      collection(
+        firestoreDb,
+        FIRESTORE_COLLECTIONS.COURSES,
+        courseId,
+        FIRESTORE_COLLECTIONS.LESSONS_SUBCOLLECTION
+      )
+    );
+    return snap.docs
+      .map((d) => ({ ...(d.data() as CourseLesson), id: d.id }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  },
+
+  subscribeCourseLessons(
+    courseId: string,
+    onData: (lessons: CourseLesson[]) => void,
+    onError?: (err: unknown) => void
+  ): () => void {
+    if (!isFirebaseConfigured() || !firestoreDb || !courseId) {
+      onData([]);
+      return () => {};
+    }
+
+    return onSnapshot(
+      collection(
+        firestoreDb,
+        FIRESTORE_COLLECTIONS.COURSES,
+        courseId,
+        FIRESTORE_COLLECTIONS.LESSONS_SUBCOLLECTION
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as CourseLesson), id: d.id }))
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        onData(items);
+      },
+      (err) => {
+        console.warn('[Firestore lessons]', err);
+        onError?.(err);
+      }
+    );
+  },
+
   subscribeBooks(onData: (books: DigitalBook[]) => void): () => void {
     if (!isFirebaseConfigured() || !firestoreDb) {
-      onData(readLocal(STORAGE_KEYS.BOOKS, INITIAL_BOOKS));
+      onData([]);
       return () => {};
     }
 
     return onSnapshot(
       collection(firestoreDb, FIRESTORE_COLLECTIONS.BOOKS),
       (snap) => {
-        const items = snap.docs.map((d) => d.data() as DigitalBook);
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as DigitalBook), id: d.id }))
+          .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
         onData(items);
       },
       (err) => console.warn('[Firestore books]', err)
@@ -196,7 +194,7 @@ export const dataService = {
     onData: (reflection: DailyReflection) => void
   ): () => void {
     if (!isFirebaseConfigured() || !firestoreDb) {
-      onData(readLocal(STORAGE_KEYS.DAILY_REFLECTION, INITIAL_DAILY_REFLECTION));
+      onData(EMPTY_DAILY_REFLECTION);
       return () => {};
     }
 
@@ -206,26 +204,18 @@ export const dataService = {
         if (snap.exists()) {
           onData(snap.data() as DailyReflection);
         } else {
-          onData(INITIAL_DAILY_REFLECTION);
+          onData(EMPTY_DAILY_REFLECTION);
         }
       },
       (err) => console.warn('[Firestore dailyReflections]', err)
     );
   },
 
-  /**
-   * Lista de alunas: assinada SOMENTE quando `role === 'admin'`.
-   * Jamais é consultada pelo navegador de uma aluna.
-   */
   subscribeStudentsForAdmin(
     onData: (students: StudentRecord[]) => void
   ): () => void {
     if (!isFirebaseConfigured() || !firestoreDb) {
-      onData(
-        import.meta.env.DEV
-          ? readLocal(STORAGE_KEYS.STUDENTS, INITIAL_STUDENTS)
-          : []
-      );
+      onData([]);
       return () => {};
     }
 
@@ -241,24 +231,35 @@ export const dataService = {
     );
   },
 
-  /**
-   * Ocorrências ("Como você está se sentindo hoje?"):
-   * - Admin lê todas para acompanhamento clínico;
-   * - Aluna consulta estritamente `where('studentId', '==', userId)`.
-   */
+  subscribeOwnStudentDoc(
+    studentId: string,
+    onData: (student: StudentRecord | null) => void
+  ): () => void {
+    if (!isFirebaseConfigured() || !firestoreDb || !studentId) {
+      onData(null);
+      return () => {};
+    }
+
+    return onSnapshot(
+      doc(firestoreDb, FIRESTORE_COLLECTIONS.STUDENTS, studentId),
+      (snap) => {
+        if (snap.exists()) {
+          onData({ ...(snap.data() as StudentRecord), id: snap.id });
+        } else {
+          onData(null);
+        }
+      },
+      (err) => console.warn('[Firestore own student]', err)
+    );
+  },
+
   subscribeOccurrences(
     role: UserRole,
     userId: string,
     onData: (notes: StudentFreeNote[]) => void
   ): () => void {
     if (!isFirebaseConfigured() || !firestoreDb) {
-      const all = readLocal(
-        STORAGE_KEYS.FREE_NOTES,
-        import.meta.env.DEV ? INITIAL_FREE_NOTES : []
-      );
-      onData(
-        role === 'admin' ? all : all.filter((n) => n.studentId === userId)
-      );
+      onData([]);
       return () => {};
     }
 
@@ -278,20 +279,12 @@ export const dataService = {
     );
   },
 
-  /**
-   * Notificações bidirecionais em tempo real entre Dra. Fernanda e Alunas.
-   */
   subscribeNotifications(
     role: UserRole,
     onData: (notifications: AppNotification[]) => void
   ): () => void {
     if (!isFirebaseConfigured() || !firestoreDb) {
-      const all = readLocal(
-        STORAGE_KEYS.NOTIFICATIONS,
-        import.meta.env.DEV ? INITIAL_NOTIFICATIONS : []
-      );
-      const target = role === 'admin' ? 'admin' : 'students';
-      onData(all.filter((n) => n.audience === target));
+      onData([]);
       return () => {};
     }
 
@@ -318,26 +311,8 @@ export const dataService = {
     userId: string,
     onData: (progress: StudentProgressState) => void
   ): () => void {
-    const emptyProgress: StudentProgressState = {
-      completedLessonIds: [],
-      favoriteCourseIds: [],
-      favoriteBookIds: [],
-      lastWatched: {
-        courseId: INITIAL_COURSES[0]?.id ?? '',
-        moduleId: INITIAL_COURSES[0]?.modules[0]?.id ?? '',
-        lessonId: INITIAL_COURSES[0]?.modules[0]?.lessons[0]?.id ?? '',
-        partialOffset: 0,
-      },
-      bookBookmarks: {},
-    };
-
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      onData(
-        readLocal(
-          `${STORAGE_KEYS.PROGRESS}_${userId}`,
-          import.meta.env.DEV ? INITIAL_PROGRESS : emptyProgress
-        )
-      );
+    if (!isFirebaseConfigured() || !firestoreDb || !userId) {
+      onData(EMPTY_PROGRESS);
       return () => {};
     }
 
@@ -347,7 +322,7 @@ export const dataService = {
         if (snap.exists()) {
           onData(snap.data() as StudentProgressState);
         } else {
-          onData(emptyProgress);
+          onData(EMPTY_PROGRESS);
         }
       },
       (err) => console.warn('[Firestore studentProgress]', err)
@@ -355,62 +330,80 @@ export const dataService = {
   },
 
   // =========================================================================
-  // MUTAÇÕES NO FIRESTORE (COM FALLBACK LOCAL APENAS EM DEV)
+  // MUTAÇÕES NO FIRESTORE
   // =========================================================================
-  async saveStudentProgress(
-    userId: string,
-    progress: StudentProgressState
-  ): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      writeLocal(`${STORAGE_KEYS.PROGRESS}_${userId}`, progress);
-      return;
-    }
+  async upsertCategory(category: CourseCategory): Promise<void> {
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await setDoc(
-      doc(firestoreDb, FIRESTORE_COLLECTIONS.STUDENT_PROGRESS, userId),
-      sanitizeForFirestore(progress),
-      { merge: true }
+      doc(firestoreDb, FIRESTORE_COLLECTIONS.CATEGORIES, category.id),
+      sanitizeForFirestore(category)
     );
   },
 
-  async upsertCourse(course: Course): Promise<void> {
-    const normalized = normalizeCourseVideos(course);
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
-      const exists = prev.some((c) => c.id === normalized.id);
-      const next = exists
-        ? prev.map((c) => (c.id === normalized.id ? normalized : c))
-        : [normalized, ...prev];
-      writeLocal(STORAGE_KEYS.COURSES, next);
-      return;
-    }
-    await setDoc(
-      doc(firestoreDb, FIRESTORE_COLLECTIONS.COURSES, normalized.id),
-      sanitizeForFirestore(normalized)
+  async deleteCategory(categoryId: string): Promise<void> {
+    if (!isFirebaseConfigured() || !firestoreDb) return;
+    await deleteDoc(
+      doc(firestoreDb, FIRESTORE_COLLECTIONS.CATEGORIES, categoryId)
     );
+  },
+
+  async saveCourseWithLessons(
+    course: Course,
+    lessons: CourseLesson[]
+  ): Promise<void> {
+    if (!isFirebaseConfigured() || !firestoreDb) return;
+
+    const batch = writeBatch(firestoreDb);
+    const courseRef = doc(firestoreDb, FIRESTORE_COLLECTIONS.COURSES, course.id);
+    batch.set(courseRef, sanitizeForFirestore(course));
+
+    // Remove aulas antigas que foram excluídas no formulário
+    const lessonsCol = collection(
+      firestoreDb,
+      FIRESTORE_COLLECTIONS.COURSES,
+      course.id,
+      FIRESTORE_COLLECTIONS.LESSONS_SUBCOLLECTION
+    );
+    const existingSnap = await getDocs(lessonsCol);
+    const incomingIds = new Set(lessons.map((l) => l.id));
+    existingSnap.docs.forEach((d) => {
+      if (!incomingIds.has(d.id)) {
+        batch.delete(d.ref);
+      }
+    });
+
+    lessons.forEach((lesson) => {
+      const normalizedLesson: CourseLesson = {
+        ...lesson,
+        courseId: course.id,
+        videoUrl: toYoutubeNoCookieEmbed(lesson.videoUrl),
+      };
+      batch.set(
+        doc(lessonsCol, normalizedLesson.id),
+        sanitizeForFirestore(normalizedLesson)
+      );
+    });
+
+    await batch.commit();
   },
 
   async deleteCourse(courseId: string): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES);
-      writeLocal(
-        STORAGE_KEYS.COURSES,
-        prev.filter((c) => c.id !== courseId)
-      );
-      return;
-    }
-    await deleteDoc(doc(firestoreDb, FIRESTORE_COLLECTIONS.COURSES, courseId));
+    if (!isFirebaseConfigured() || !firestoreDb) return;
+    const batch = writeBatch(firestoreDb);
+    const lessonsCol = collection(
+      firestoreDb,
+      FIRESTORE_COLLECTIONS.COURSES,
+      courseId,
+      FIRESTORE_COLLECTIONS.LESSONS_SUBCOLLECTION
+    );
+    const lessonsSnap = await getDocs(lessonsCol);
+    lessonsSnap.docs.forEach((d) => batch.delete(d.ref));
+    batch.delete(doc(firestoreDb, FIRESTORE_COLLECTIONS.COURSES, courseId));
+    await batch.commit();
   },
 
   async upsertBook(book: DigitalBook): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<DigitalBook[]>(STORAGE_KEYS.BOOKS, INITIAL_BOOKS);
-      const exists = prev.some((b) => b.id === book.id);
-      const next = exists
-        ? prev.map((b) => (b.id === book.id ? book : b))
-        : [book, ...prev];
-      writeLocal(STORAGE_KEYS.BOOKS, next);
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await setDoc(
       doc(firestoreDb, FIRESTORE_COLLECTIONS.BOOKS, book.id),
       sanitizeForFirestore(book)
@@ -418,37 +411,32 @@ export const dataService = {
   },
 
   async deleteBook(bookId: string): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<DigitalBook[]>(STORAGE_KEYS.BOOKS, INITIAL_BOOKS);
-      writeLocal(
-        STORAGE_KEYS.BOOKS,
-        prev.filter((b) => b.id !== bookId)
-      );
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await deleteDoc(doc(firestoreDb, FIRESTORE_COLLECTIONS.BOOKS, bookId));
   },
 
   async saveDailyReflection(reflection: DailyReflection): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      writeLocal(STORAGE_KEYS.DAILY_REFLECTION, reflection);
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await setDoc(
       doc(firestoreDb, FIRESTORE_COLLECTIONS.DAILY_REFLECTIONS, 'current'),
       sanitizeForFirestore(reflection)
     );
   },
 
+  async saveStudentProgress(
+    userId: string,
+    progress: StudentProgressState
+  ): Promise<void> {
+    if (!isFirebaseConfigured() || !firestoreDb || !userId) return;
+    await setDoc(
+      doc(firestoreDb, FIRESTORE_COLLECTIONS.STUDENT_PROGRESS, userId),
+      sanitizeForFirestore(progress),
+      { merge: true }
+    );
+  },
+
   async addOccurrence(note: StudentFreeNote): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<StudentFreeNote[]>(
-        STORAGE_KEYS.FREE_NOTES,
-        INITIAL_FREE_NOTES
-      );
-      writeLocal(STORAGE_KEYS.FREE_NOTES, [note, ...prev]);
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await setDoc(
       doc(firestoreDb, FIRESTORE_COLLECTIONS.OCCURRENCES, note.id),
       sanitizeForFirestore(note)
@@ -456,48 +444,19 @@ export const dataService = {
   },
 
   async deleteOccurrence(noteId: string): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<StudentFreeNote[]>(
-        STORAGE_KEYS.FREE_NOTES,
-        INITIAL_FREE_NOTES
-      );
-      writeLocal(
-        STORAGE_KEYS.FREE_NOTES,
-        prev.filter((n) => n.id !== noteId)
-      );
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await deleteDoc(doc(firestoreDb, FIRESTORE_COLLECTIONS.OCCURRENCES, noteId));
   },
 
   async setOccurrenceReviewed(noteId: string, reviewed: boolean): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<StudentFreeNote[]>(
-        STORAGE_KEYS.FREE_NOTES,
-        INITIAL_FREE_NOTES
-      );
-      writeLocal(
-        STORAGE_KEYS.FREE_NOTES,
-        prev.map((n) =>
-          n.id === noteId ? { ...n, reviewedByPsychologist: reviewed } : n
-        )
-      );
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await updateDoc(doc(firestoreDb, FIRESTORE_COLLECTIONS.OCCURRENCES, noteId), {
       reviewedByPsychologist: reviewed,
     });
   },
 
   async createNotification(notif: AppNotification): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<AppNotification[]>(
-        STORAGE_KEYS.NOTIFICATIONS,
-        INITIAL_NOTIFICATIONS
-      );
-      writeLocal(STORAGE_KEYS.NOTIFICATIONS, [notif, ...prev].slice(0, 50));
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await setDoc(
       doc(firestoreDb, FIRESTORE_COLLECTIONS.NOTIFICATIONS, notif.id),
       sanitizeForFirestore(notif)
@@ -508,21 +467,7 @@ export const dataService = {
     notifId: string,
     readerKey: string
   ): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<AppNotification[]>(
-        STORAGE_KEYS.NOTIFICATIONS,
-        INITIAL_NOTIFICATIONS
-      );
-      writeLocal(
-        STORAGE_KEYS.NOTIFICATIONS,
-        prev.map((n) =>
-          n.id === notifId && !n.readByIds.includes(readerKey)
-            ? { ...n, readByIds: [...n.readByIds, readerKey] }
-            : n
-        )
-      );
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await updateDoc(
       doc(firestoreDb, FIRESTORE_COLLECTIONS.NOTIFICATIONS, notifId),
       {
@@ -536,14 +481,7 @@ export const dataService = {
     readerKey: string
   ): Promise<void> {
     const unread = notifications.filter((n) => !n.readByIds.includes(readerKey));
-    if (unread.length === 0) return;
-
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      for (const n of unread) {
-        await this.markNotificationRead(n.id, readerKey);
-      }
-      return;
-    }
+    if (unread.length === 0 || !isFirebaseConfigured() || !firestoreDb) return;
 
     const batch = writeBatch(firestoreDb);
     unread.forEach((n) => {
@@ -555,42 +493,65 @@ export const dataService = {
     await batch.commit();
   },
 
-  async upsertStudentRecord(student: StudentRecord): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<StudentRecord[]>(
-        STORAGE_KEYS.STUDENTS,
-        INITIAL_STUDENTS
-      );
-      const exists = prev.some((s) => s.id === student.id);
-      const next = exists
-        ? prev.map((s) => (s.id === student.id ? student : s))
-        : [student, ...prev];
-      writeLocal(STORAGE_KEYS.STUDENTS, next);
-      return;
-    }
-    await setDoc(
-      doc(firestoreDb, FIRESTORE_COLLECTIONS.STUDENTS, student.id),
-      sanitizeForFirestore(student)
+  async updateStudentRecord(
+    studentId: string,
+    updates: Partial<StudentRecord>
+  ): Promise<void> {
+    if (!isFirebaseConfigured() || !firestoreDb) return;
+    await updateDoc(
+      doc(firestoreDb, FIRESTORE_COLLECTIONS.STUDENTS, studentId),
+      sanitizeForFirestore(updates)
     );
   },
 
   async deleteStudentRecord(studentId: string): Promise<void> {
-    if (!isFirebaseConfigured() || !firestoreDb) {
-      const prev = readLocal<StudentRecord[]>(
-        STORAGE_KEYS.STUDENTS,
-        INITIAL_STUDENTS
-      );
-      writeLocal(
-        STORAGE_KEYS.STUDENTS,
-        prev.filter((s) => s.id !== studentId)
-      );
-      return;
-    }
+    if (!isFirebaseConfigured() || !firestoreDb) return;
     await deleteDoc(doc(firestoreDb, FIRESTORE_COLLECTIONS.STUDENTS, studentId));
   },
 
-  resetDemoData(): void {
-    if (!import.meta.env.DEV) return;
-    Object.values(STORAGE_KEYS).forEach((key) => localStorage.removeItem(key));
+  /**
+   * Cria a conta da aluna no Firebase Auth via Serverless Function protegida
+   * e retorna o link oficial de 1º acesso (e status de envio via Resend).
+   */
+  async createStudentViaApi(payload: {
+    name: string;
+    email: string;
+    planType: AccessPlanType;
+    unlockedCourseIds: string[];
+    unlockedBookIds: string[];
+    allBooksUnlocked: boolean;
+  }): Promise<{
+    ok: boolean;
+    message?: string;
+    student?: StudentRecord;
+    setupLink?: string;
+    emailSent?: boolean;
+    emailError?: string;
+  }> {
+    if (!isFirebaseConfigured() || !firebaseAuth?.currentUser) {
+      return {
+        ok: false,
+        message: 'Sessão administrativa expirada. Faça login novamente.',
+      };
+    }
+    const idToken = await firebaseAuth.currentUser.getIdToken();
+    const res = await fetch('/api/admin/create-student', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = (await res.json()) as {
+      ok: boolean;
+      message?: string;
+      student?: StudentRecord;
+      setupLink?: string;
+      emailSent?: boolean;
+      emailError?: string;
+    };
+    return data;
   },
 };

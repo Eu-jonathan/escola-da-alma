@@ -1,95 +1,28 @@
 import {
   onAuthStateChanged,
-  signInWithCustomToken,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   User,
 } from 'firebase/auth';
-import { MOCK_ADMIN_USER, MOCK_STUDENT_USER } from '../data/mockData';
+import { doc, getDoc } from 'firebase/firestore';
 import { AccessPlanType, StudentRecord, UserSession } from '../types';
-import { firebaseAuth, isFirebaseConfigured } from './firebaseConfig';
+import {
+  firebaseAuth,
+  FIRESTORE_COLLECTIONS,
+  firestoreDb,
+  isFirebaseConfigured,
+} from './firebaseConfig';
 
-const SESSION_STORAGE_KEY = 'escola_alma_session_v3';
-const SAFE_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SESSION_STORAGE_KEY = 'escola_alma_session_v4';
 
 export type LoginAttemptResult =
-  | { ok: true; session: UserSession; confirmedFirstAccess?: boolean }
+  | { ok: true; session: UserSession }
   | {
       ok: false;
-      reason:
-        | 'invalid_code'
-        | 'invite_code_mismatch'
-        | 'needs_confirmation'
-        | 'confirmation_mismatch'
-        | 'terms_required'
-        | 'rate_limited'
-        | 'paused'
-        | 'expired'
-        | 'admin_auth'
-        | 'server_error';
+      reason: 'invalid_credentials' | 'paused' | 'not_registered' | 'server_error';
       message: string;
     };
-
-export function normalizePersonName(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s+/g, ' ');
-}
-
-export function normalizeBirthDate(value: string): string {
-  const trimmed = value.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const [yyyy, mm, dd] = trimmed.split('-');
-    return `${dd}/${mm}/${yyyy}`;
-  }
-  const digits = trimmed.replace(/\D/g, '');
-  if (digits.length === 8) {
-    return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 8)}`;
-  }
-  return trimmed;
-}
-
-export function formatBirthDateMask(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 8);
-  if (digits.length <= 2) return digits;
-  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
-}
-
-/**
- * Gera códigos alfanuméricos fortes de 8 caracteres aleatórios (ex.: ALMA-7K9P-2X4M)
- * utilizando `crypto.getRandomValues`.
- */
-export function generateAccessCode(existingCodes: string[] = []): string {
-  const existingSet = new Set(existingCodes.map((c) => c.toUpperCase()));
-  const randomChunk = (len: number): string => {
-    const bytes = new Uint8Array(len);
-    crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => SAFE_CODE_CHARS[b % SAFE_CODE_CHARS.length]).join('');
-  };
-
-  for (let attempt = 0; attempt < 50; attempt++) {
-    const code = `ALMA-${randomChunk(4)}-${randomChunk(4)}`;
-    if (!existingSet.has(code)) return code;
-  }
-  return `ALMA-${randomChunk(4)}-${randomChunk(5)}`;
-}
-
-export function generateInviteToken(): string {
-  const bytes = new Uint8Array(12);
-  crypto.getRandomValues(bytes);
-  const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `conv-${token}`;
-}
-
-export function buildInviteLink(inviteToken: string): string {
-  const origin =
-    typeof window !== 'undefined' ? window.location.origin : 'https://escola-da-alma-fernanda.vercel.app';
-  return `${origin}/?convite=${encodeURIComponent(inviteToken)}`;
-}
 
 /**
  * Converte qualquer URL do YouTube (watch, youtu.be, shorts, live, embed)
@@ -97,7 +30,7 @@ export function buildInviteLink(inviteToken: string): string {
  */
 export function toYoutubeNoCookieEmbed(rawUrl: string): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed) return 'https://www.youtube-nocookie.com/embed/inpok4MKVLM?rel=0';
+  if (!trimmed) return '';
 
   const patterns = [
     /(?:youtube(?:-nocookie)?\.com\/embed\/)([a-zA-Z0-9_-]{11})/,
@@ -114,7 +47,7 @@ export function toYoutubeNoCookieEmbed(rawUrl: string): string {
     }
   }
 
-  return 'https://www.youtube-nocookie.com/embed/inpok4MKVLM?rel=0';
+  return trimmed;
 }
 
 export function computePlanExpiration(planType: AccessPlanType): {
@@ -127,17 +60,15 @@ export function computePlanExpiration(planType: AccessPlanType): {
       expiresAtLabel: 'Acesso Vitalício',
     };
   }
-  const now = new Date();
-  const target = new Date(now);
+  const target = new Date();
   if (planType === 'Mensal') {
     target.setDate(target.getDate() + 30);
   } else {
     target.setFullYear(target.getFullYear() + 1);
   }
-  const labelDate = target.toLocaleDateString('pt-BR');
   return {
     expiresAtIso: target.toISOString(),
-    expiresAtLabel: `Válido até ${labelDate}`,
+    expiresAtLabel: `Válido até ${target.toLocaleDateString('pt-BR')}`,
   };
 }
 
@@ -168,100 +99,15 @@ export const authService = {
   },
 
   /**
-   * Valida o código de acesso no servidor (`/api/auth/verify-student`)
-   * e autentica no Firebase com Custom Token, sem jamais expor a coleção `students`.
+   * Login unificado via Firebase Authentication (E-mail e Senha) para alunas e Administradora.
    */
-  async attemptCodeLogin(params: {
-    accessCode: string;
-    confirmName?: string;
-    confirmBirthDate?: string;
-    inviteToken?: string | null;
-    termsAccepted?: boolean;
-    devFallbackStudents?: StudentRecord[];
-  }): Promise<LoginAttemptResult> {
-    if (!isFirebaseConfigured() || !firebaseAuth) {
-      // Fallback exclusivamente em ambiente de desenvolvimento local (`npm run dev`)
-      if (import.meta.env.DEV && params.devFallbackStudents) {
-        return attemptDevLocalStudentLogin(params, params.devFallbackStudents);
-      }
+  async loginWithEmail(email: string, password: string): Promise<LoginAttemptResult> {
+    if (!isFirebaseConfigured() || !firebaseAuth || !firestoreDb) {
       return {
         ok: false,
         reason: 'server_error',
         message:
-          'Autenticação em nuvem ainda não configurada. Configure as variáveis do Firebase na Vercel.',
-      };
-    }
-
-    try {
-      const response = await fetch('/api/auth/verify-student', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          accessCode: params.accessCode,
-          confirmName: params.confirmName,
-          confirmBirthDate: params.confirmBirthDate,
-          inviteToken: params.inviteToken,
-          termsAccepted: params.termsAccepted,
-        }),
-      });
-
-      const payload = (await response.json()) as {
-        ok: boolean;
-        reason?: LoginAttemptResult extends { ok: false }
-          ? LoginAttemptResult['reason']
-          : string;
-        message?: string;
-        customToken?: string;
-        session?: UserSession;
-      };
-
-      if (!payload.ok || !payload.customToken || !payload.session) {
-        return {
-          ok: false,
-          reason: (payload.reason as 'invalid_code') || 'invalid_code',
-          message:
-            payload.message ||
-            'Não foi possível validar o código de acesso informado.',
-        };
-      }
-
-      await signInWithCustomToken(firebaseAuth, payload.customToken);
-
-      const session: UserSession = {
-        ...payload.session,
-        avatarUrl: payload.session.avatarUrl || MOCK_STUDENT_USER.avatarUrl,
-      };
-      saveCachedSession(session);
-      return { ok: true, session };
-    } catch {
-      return {
-        ok: false,
-        reason: 'server_error',
-        message:
-          'Não foi possível conectar ao servidor de autenticação. Verifique sua conexão e tente novamente.',
-      };
-    }
-  },
-
-  /**
-   * Login real da Psicóloga Administradora (Dra. Fernanda) via Firebase Authentication (E-mail e Senha),
-   * validando permissão de Admin (`customClaims.admin == true` ou `FIREBASE_ADMIN_UIDS`/`FIREBASE_ADMIN_EMAIL`).
-   */
-  async loginAsAdmin(email: string, password: string): Promise<LoginAttemptResult> {
-    if (!isFirebaseConfigured() || !firebaseAuth) {
-      if (import.meta.env.DEV && email.trim() && password.trim()) {
-        const devAdmin: UserSession = {
-          ...MOCK_ADMIN_USER,
-          email: email.trim(),
-        };
-        saveCachedSession(devAdmin);
-        return { ok: true, session: devAdmin };
-      }
-      return {
-        ok: false,
-        reason: 'server_error',
-        message:
-          'Firebase Authentication não está configurado. Defina as variáveis VITE_FIREBASE_* na Vercel.',
+          'Autenticação em nuvem não configurada. Verifique as variáveis VITE_FIREBASE_*.',
       };
     }
 
@@ -271,54 +117,102 @@ export const authService = {
         email.trim(),
         password
       );
-      let tokenResult = await cred.user.getIdTokenResult();
-      let isAdminClaim =
+      const tokenResult = await cred.user.getIdTokenResult();
+      let isAdmin =
         tokenResult.claims.admin === true || tokenResult.claims.role === 'admin';
 
-      if (!isAdminClaim) {
-        // Valida no servidor e aplica customClaim `admin: true` caso o UID/e-mail pertença à Dra. Fernanda
-        const verifyRes = await fetch('/api/auth/verify-admin', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${tokenResult.token}`,
-          },
-        });
-
-        if (verifyRes.ok) {
-          const verifyData = (await verifyRes.json()) as {
-            ok: boolean;
-            claimsUpdated?: boolean;
-          };
-          if (verifyData.ok) {
-            if (verifyData.claimsUpdated) {
-              await cred.user.getIdToken(true);
+      // Caso o usuário ainda não tenha o claim de Admin carimbado, verifica silenciosamente se é a Dra. Fernanda
+      if (!isAdmin) {
+        try {
+          const verifyRes = await fetch('/api/auth/verify-admin', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${tokenResult.token}`,
+            },
+          });
+          if (verifyRes.ok) {
+            const verifyData = (await verifyRes.json()) as {
+              ok?: boolean;
+              claimsUpdated?: boolean;
+            };
+            if (verifyData.ok) {
+              if (verifyData.claimsUpdated) {
+                await cred.user.getIdToken(true);
+              }
+              isAdmin = true;
             }
-            isAdminClaim = true;
           }
+        } catch {
+          // Segue como verificação de aluna
         }
       }
 
-      if (!isAdminClaim) {
+      if (isAdmin) {
+        const displayName = cred.user.displayName || 'Dra. Fernanda Machado';
+        const session: UserSession = {
+          id: cred.user.uid,
+          name: displayName,
+          firstName:
+            displayName.replace(/^Dra\.\s*/i, '').split(' ')[0] || 'Fernanda',
+          email: cred.user.email || email.trim(),
+          role: 'admin',
+          avatarUrl: cred.user.photoURL || undefined,
+          joinedAt: 'Fundadora • Psicóloga TCC',
+          bio: 'Psicóloga clínica especialista em Terapia Cognitivo-Comportamental (TCC) voltada ao acolhimento de mulheres.',
+          allBooksUnlocked: true,
+        };
+        saveCachedSession(session);
+        return { ok: true, session };
+      }
+
+      // Aluna: lê somente o próprio documento `students/{uid}` (protegido pelo firestore.rules)
+      const studentRef = doc(
+        firestoreDb,
+        FIRESTORE_COLLECTIONS.STUDENTS,
+        cred.user.uid
+      );
+      const snap = await getDoc(studentRef);
+
+      if (!snap.exists()) {
         await signOut(firebaseAuth);
         return {
           ok: false,
-          reason: 'admin_auth',
+          reason: 'not_registered',
           message:
-            'Acesso negado: esta conta não está autorizada como Administradora da Escola da Alma.',
+            'Esta conta ainda não está vinculada a uma matrícula ativa na Escola da Alma. Fale com a Dra. Fernanda.',
         };
       }
 
-      const displayName = cred.user.displayName || MOCK_ADMIN_USER.name;
+      const student = snap.data() as StudentRecord;
+      if (student.status !== 'active') {
+        await signOut(firebaseAuth);
+        return {
+          ok: false,
+          reason: 'paused',
+          message:
+            'Seu acesso encontra-se temporariamente pausado. Entre em contato com a Dra. Fernanda para reativar.',
+        };
+      }
+
+      const studentName = student.name || cred.user.displayName || 'Aluna';
       const session: UserSession = {
         id: cred.user.uid,
-        name: displayName,
-        firstName: displayName.replace(/^Dra\.\s*/i, '').split(' ')[0] || 'Fernanda',
-        email: cred.user.email || email.trim(),
-        role: 'admin',
-        avatarUrl: cred.user.photoURL || MOCK_ADMIN_USER.avatarUrl,
-        joinedAt: MOCK_ADMIN_USER.joinedAt,
-        bio: MOCK_ADMIN_USER.bio,
+        name: studentName,
+        firstName: studentName.trim().split(' ')[0] || 'Aluna',
+        email: student.email || cred.user.email || email.trim(),
+        role: 'student',
+        avatarUrl: cred.user.photoURL || undefined,
+        joinedAt: student.joinedAt
+          ? `Acesso criado em ${student.joinedAt}`
+          : 'Aluna Escola da Alma',
+        bio: 'Em processo gentil de autoconhecimento, fortalecimento da autoestima e construção de limites seguros.',
+        planType: student.planType,
+        expiresAtLabel: student.expiresAtLabel,
+        status: student.status,
+        unlockedCourseIds: student.unlockedCourseIds ?? [],
+        unlockedBookIds: student.unlockedBookIds ?? [],
+        allBooksUnlocked: Boolean(student.allBooksUnlocked),
       };
 
       saveCachedSession(session);
@@ -326,11 +220,47 @@ export const authService = {
     } catch {
       return {
         ok: false,
-        reason: 'admin_auth',
-        message:
-          'E-mail ou senha inválidos. Confira suas credenciais administrativas e tente novamente.',
+        reason: 'invalid_credentials',
+        message: 'E-mail ou senha inválidos. Confira seus dados e tente novamente.',
       };
     }
+  },
+
+  /**
+   * Envia o e-mail nativo do Firebase Authentication para redefinição/criação de senha.
+   */
+  async sendPasswordReset(email: string): Promise<{ ok: boolean; message: string }> {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return {
+        ok: false,
+        message: 'Informe um e-mail válido para receber o link de redefinição.',
+      };
+    }
+    if (!isFirebaseConfigured() || !firebaseAuth) {
+      return {
+        ok: false,
+        message: 'Serviço de autenticação não configurado no momento.',
+      };
+    }
+    try {
+      await sendPasswordResetEmail(firebaseAuth, cleanEmail);
+      return {
+        ok: true,
+        message:
+          'Enviamos um link para o seu e-mail. Verifique sua caixa de entrada e spam para criar ou redefinir sua senha.',
+      };
+    } catch {
+      return {
+        ok: false,
+        message:
+          'Não foi possível enviar o link agora. Confira o e-mail digitado e tente novamente.',
+      };
+    }
+  },
+
+  updateCachedSession(session: UserSession): void {
+    saveCachedSession(session);
   },
 
   async logout(): Promise<void> {
@@ -340,101 +270,3 @@ export const authService = {
     }
   },
 };
-
-/**
- * Fallback exclusivo para `import.meta.env.DEV` quando o desenvolvedor roda `npm run dev`
- * sem `.env.local` preenchido. Nunca existe no bundle de produção (`import.meta.env.PROD`).
- */
-function attemptDevLocalStudentLogin(
-  params: {
-    accessCode: string;
-    confirmName?: string;
-    confirmBirthDate?: string;
-    inviteToken?: string | null;
-    termsAccepted?: boolean;
-  },
-  students: StudentRecord[]
-): LoginAttemptResult {
-  const cleanCode = params.accessCode.trim().toUpperCase();
-  const normalizedCode = cleanCode.startsWith('ALMA-') ? cleanCode : `ALMA-${cleanCode}`;
-
-  const invited = params.inviteToken
-    ? students.find((s) => s.inviteToken === params.inviteToken)
-    : undefined;
-
-  if (invited && invited.accessCode.toUpperCase() !== normalizedCode) {
-    return {
-      ok: false,
-      reason: 'invite_code_mismatch',
-      message: 'O código digitado não corresponde a este link de convite.',
-    };
-  }
-
-  const found =
-    invited ??
-    students.find((s) => s.accessCode.trim().toUpperCase() === normalizedCode);
-
-  if (!found) {
-    return {
-      ok: false,
-      reason: 'invalid_code',
-      message: 'Código de acesso não encontrado.',
-    };
-  }
-
-  if (found.status === 'Pausado') {
-    return {
-      ok: false,
-      reason: 'paused',
-      message: 'Este acesso encontra-se temporariamente pausado.',
-    };
-  }
-
-  if (!found.firstAccessConfirmed) {
-    if (!params.confirmName?.trim() || !params.confirmBirthDate?.trim()) {
-      return {
-        ok: false,
-        reason: 'needs_confirmation',
-        message:
-          'Primeiro acesso identificado! Confirme seu nome, data de nascimento e aceite os Termos de Uso e Privacidade.',
-      };
-    }
-    if (!params.termsAccepted) {
-      return {
-        ok: false,
-        reason: 'terms_required',
-        message:
-          'É necessário aceitar os Termos de Uso e Privacidade (LGPD) para concluir o primeiro acesso.',
-      };
-    }
-    const nameMatches =
-      normalizePersonName(params.confirmName) === normalizePersonName(found.name);
-    const birthMatches =
-      normalizeBirthDate(params.confirmBirthDate) ===
-      normalizeBirthDate(found.birthDate);
-
-    if (!nameMatches || !birthMatches) {
-      return {
-        ok: false,
-        reason: 'confirmation_mismatch',
-        message: 'Nome ou data de nascimento não conferem com o cadastro.',
-      };
-    }
-  }
-
-  const session: UserSession = {
-    id: found.id,
-    name: found.name,
-    firstName: found.name.trim().split(' ')[0] || 'Aluna',
-    role: 'student',
-    avatarUrl: MOCK_STUDENT_USER.avatarUrl,
-    joinedAt: `Acesso criado em ${found.joinedAt}`,
-    bio: MOCK_STUDENT_USER.bio,
-    planType: found.planType,
-    expiresAtLabel: found.expiresAtLabel,
-    accessCode: found.accessCode,
-  };
-
-  saveCachedSession(session);
-  return { ok: true, session, confirmedFirstAccess: !found.firstAccessConfirmed };
-}

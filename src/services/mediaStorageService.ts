@@ -19,10 +19,6 @@ const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif
 const MAX_COVER_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_BOOK_PDF_BYTES = 25 * 1024 * 1024; // 25 MB
 
-export function isLocalMediaUri(uri?: string): boolean {
-  return Boolean(uri && uri.startsWith('idb://'));
-}
-
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -72,15 +68,6 @@ export const mediaStorageService = {
     validateMediaFile(file, folder);
 
     if (!isFirebaseConfigured() || !firebaseAuth?.currentUser) {
-      if (import.meta.env.DEV) {
-        onProgress?.(100);
-        const devUrl = URL.createObjectURL(file);
-        return {
-          uri: devUrl,
-          fileName: file.name,
-          sizeLabel: formatFileSize(file.size),
-        };
-      }
       throw new Error(
         'Faça login novamente como Administradora para enviar arquivos.'
       );
@@ -111,10 +98,5 @@ export const mediaStorageService = {
       fileName: file.name,
       sizeLabel: formatFileSize(file.size),
     };
-  },
-
-  async resolveMediaUrl(uri?: string): Promise<string> {
-    if (!uri) return '';
-    return uri;
   },
 };

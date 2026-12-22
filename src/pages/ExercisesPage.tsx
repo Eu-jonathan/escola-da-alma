@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { TCC_EXERCISES } from '../data/mockData';
+import { TCC_EXERCISES } from '../data/tccExercises';
 import { TccExerciseTemplate } from '../types';
 
 const MOOD_OPTIONS = [

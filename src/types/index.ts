@@ -4,20 +4,30 @@ export type NavTab = 'inicio' | 'cursos' | 'livros' | 'exercicios' | 'perfil' | 
 
 export type AccessPlanType = 'Mensal' | 'Anual' | 'Vitalício';
 
-export type StudentAccessStatus = 'Ativo' | 'Pausado';
+export type StudentAccessStatus = 'active' | 'paused';
 
 export interface UserSession {
   id: string;
   name: string;
   firstName: string;
-  email?: string;
+  email: string;
   role: UserRole;
   avatarUrl?: string;
   joinedAt: string;
   bio?: string;
   planType?: AccessPlanType;
   expiresAtLabel?: string;
-  accessCode?: string;
+  status?: StudentAccessStatus;
+  unlockedCourseIds?: string[];
+  unlockedBookIds?: string[];
+  allBooksUnlocked?: boolean;
+}
+
+export interface CourseCategory {
+  id: string;
+  name: string;
+  order: number;
+  description?: string;
 }
 
 export interface SupportMaterial {
@@ -30,39 +40,61 @@ export interface SupportMaterial {
   fileUrl?: string;
 }
 
-export interface Lesson {
+/**
+ * Aula completa armazenada na subcoleção privada `courses/{courseId}/lessons/{lessonId}`.
+ * Leitura protegida pelo Firestore Rules: apenas Admin ou aluna ativa com o curso em `unlockedCourseIds`.
+ */
+export interface CourseLesson {
   id: string;
+  courseId: string;
+  moduleId: string;
+  moduleTitle: string;
+  order: number;
   title: string;
   duration: string;
   videoUrl: string;
-  videoSource?: 'device' | 'external';
-  videoFileName?: string;
   summary: string;
   gentleNote?: string;
   materials: SupportMaterial[];
 }
 
-export interface CourseModule {
+/**
+ * Estrutura pública resumida de módulos/aulas (sem links de vídeo ou materiais privados)
+ * exibida na vitrine de `courses/{courseId}`.
+ */
+export interface CourseModuleSummary {
   id: string;
   title: string;
   subtitle?: string;
-  lessons: Lesson[];
+  lessonCount: number;
+  lessonIds: string[];
 }
 
+/**
+ * Metadados públicos de vitrine armazenados em `courses/{courseId}`.
+ * Qualquer usuária autenticada pode ver a capa, descrição e categoria.
+ */
 export interface Course {
   id: string;
   title: string;
   subtitle: string;
-  category: 'Traumas & Cura' | 'Autoestima & TCC' | 'Timidez & Voz' | 'Limites & Vínculos';
+  categoryId: string;
   description: string;
   coverUrl: string;
   coverFileName?: string;
   instructor: string;
   gentleBadge?: string;
-  modules: CourseModule[];
+  lessonCount: number;
+  modules: CourseModuleSummary[];
+  createdAtMs?: number;
 }
 
-export type BookCoverTheme = 'river-path' | 'botanical-bloom' | 'sun-arch' | 'lotus-sanctuary' | 'custom';
+export type BookCoverTheme =
+  | 'river-path'
+  | 'botanical-bloom'
+  | 'sun-arch'
+  | 'lotus-sanctuary'
+  | 'custom';
 
 export interface BookChapter {
   id: string;
@@ -86,6 +118,7 @@ export interface DigitalBook {
   fileUrl?: string;
   pdfFileName?: string;
   chapters: BookChapter[];
+  createdAtMs?: number;
 }
 
 export interface TccField {
@@ -131,8 +164,6 @@ export interface StudentProgressState {
 
 /**
  * Anotação / expressão emocional livre da aluna.
- * Pode ser escrita a qualquer momento na página principal ou no caderno livre,
- * e aparece imediatamente para a psicóloga como ocorrência ("Fulana anotou que...").
  */
 export interface StudentFreeNote {
   id: string;
@@ -178,24 +209,20 @@ export interface AppNotification {
 }
 
 /**
- * Cadastro minimalista (privacidade por padrão):
- * Apenas Nome, Data de Nascimento (para confirmação no 1º acesso),
- * Código de Acesso, Token do Link e Plano (Vitalício / Mensal / Anual).
+ * Cadastro da aluna no Firestore (`students/{uid}`), onde `id` é o UID real do Firebase Auth.
  */
 export interface StudentRecord {
   id: string;
   name: string;
-  birthDate: string; // Formato DD/MM/AAAA
-  accessCode: string; // Ex.: ALMA-7K9P-2X4M
-  inviteToken: string; // Token para link de 1º acesso (?convite=...)
-  firstAccessConfirmed: boolean;
-  activatedAt?: string;
-  termsAcceptedAt?: string;
+  email: string;
+  status: StudentAccessStatus;
+  planType: AccessPlanType;
+  unlockedCourseIds: string[];
+  unlockedBookIds: string[];
+  allBooksUnlocked: boolean;
   joinedAt: string;
   lastAccess: string;
   progressPercent: number;
-  status: StudentAccessStatus;
-  planType: AccessPlanType;
   expiresAtIso?: string;
   expiresAtLabel?: string;
   createdAtMs?: number;
