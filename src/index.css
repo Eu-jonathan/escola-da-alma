@@ -3,32 +3,150 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
-    --bg-linen: #FAF7F2;
-    --color-sage: #4A665A;
-    --color-terracotta: #C47D64;
-    --color-sand: #EAE2D6;
-    --color-graphite: #2F2E2C;
+  /* =====================================================================
+     TEMA 1: CLARO (PADRÃO — Linho, Verde Sálvia e Terracota)
+     ===================================================================== */
+  :root,
+  [data-theme='light'] {
+    --c-linen: 250 247 242;          /* #FAF7F2 */
+    --c-linen-warm: 245 239 230;     /* #F5EFE6 */
+    --c-surface: 255 255 255;        /* #FFFFFF */
+    --c-sage: 74 102 90;             /* #4A665A */
+    --c-sage-light: 95 126 112;      /* #5F7E70 */
+    --c-sage-dark: 57 80 70;         /* #395046 */
+    --c-sage-soft: 231 239 234;      /* #E7EFEA */
+    --c-sage-muted: 140 163 152;     /* #8CA398 */
+    --c-terracotta: 196 125 100;     /* #C47D64 */
+    --c-terracotta-light: 216 154 132;
+    --c-terracotta-dark: 173 103 79;
+    --c-terracotta-soft: 243 227 220;
+    --c-terracotta-glow: 238 214 203;
+    --c-sand: 234 226 214;           /* #EAE2D6 */
+    --c-sand-light: 242 236 227;
+    --c-sand-dark: 216 206 191;
+    --c-graphite: 47 46 44;          /* #2F2E2C */
+    --c-graphite-muted: 102 99 94;   /* #66635E */
+    --c-graphite-soft: 142 138 131;  /* #8E8A83 */
+    color-scheme: light;
+  }
+
+  /* =====================================================================
+     TEMA 2: ESCURO ACOLHEDOR
+     ===================================================================== */
+  [data-theme='dark'] {
+    --c-linen: 26 25 23;             /* #1A1917 */
+    --c-linen-warm: 31 29 26;
+    --c-surface: 36 34 31;           /* #24221F */
+    --c-sage: 111 146 131;           /* #6F9283 */
+    --c-sage-light: 132 167 152;
+    --c-sage-dark: 88 119 106;
+    --c-sage-soft: 42 54 48;
+    --c-sage-muted: 130 150 140;
+    --c-terracotta: 214 143 118;     /* #D68F76 */
+    --c-terracotta-light: 226 165 143;
+    --c-terracotta-dark: 196 125 100;
+    --c-terracotta-soft: 62 43 37;
+    --c-terracotta-glow: 78 52 44;
+    --c-sand: 54 51 46;              /* #36332E */
+    --c-sand-light: 44 41 37;
+    --c-sand-dark: 74 69 62;
+    --c-graphite: 242 237 228;       /* #F2EDE4 */
+    --c-graphite-muted: 184 176 164; /* #B8B0A4 */
+    --c-graphite-soft: 148 140 128;
+    color-scheme: dark;
+  }
+
+  /* =====================================================================
+     TEMA 3: FLORIDO / BOTÂNICO (Linho rosado/sálvia + marca d'água floral)
+     ===================================================================== */
+  [data-theme='floral'] {
+    --c-linen: 248 244 238;          /* #F8F4EE */
+    --c-linen-warm: 244 237 231;
+    --c-surface: 255 253 249;        /* #FFFDF9 */
+    --c-sage: 74 102 90;             /* #4A665A */
+    --c-sage-light: 95 126 112;
+    --c-sage-dark: 57 80 70;
+    --c-sage-soft: 228 237 231;
+    --c-sage-muted: 140 163 152;
+    --c-terracotta: 196 125 100;     /* #C47D64 */
+    --c-terracotta-light: 216 154 132;
+    --c-terracotta-dark: 173 103 79;
+    --c-terracotta-soft: 245 227 222;
+    --c-terracotta-glow: 239 214 205;
+    --c-sand: 232 222 212;
+    --c-sand-light: 241 234 227;
+    --c-sand-dark: 212 199 187;
+    --c-graphite: 47 46 44;          /* #2F2E2C */
+    --c-graphite-muted: 102 99 94;
+    --c-graphite-soft: 142 138 131;
+    color-scheme: light;
   }
 
   html {
-    background-color: #FAF7F2;
-    color: #2F2E2C;
+    background-color: rgb(var(--c-linen));
+    color: rgb(var(--c-graphite));
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
   }
 
   body {
-    background-color: #FAF7F2;
-    color: #2F2E2C;
+    background-color: rgb(var(--c-linen));
+    color: rgb(var(--c-graphite));
     font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
     min-height: 100dvh;
     overflow-x: hidden;
+    transition: background-color 0.25s ease, color 0.25s ease;
   }
 
   h1, h2, .font-editorial {
     font-family: 'Playfair Display', Georgia, serif;
   }
+}
+
+/* Superfícies brancas/claras adaptam automaticamente no tema escuro */
+[data-theme='dark'] .bg-white {
+  background-color: rgb(var(--c-surface));
+}
+[data-theme='dark'] .bg-white\/95 {
+  background-color: rgb(var(--c-surface) / 0.95);
+}
+[data-theme='dark'] .bg-white\/90 {
+  background-color: rgb(var(--c-surface) / 0.9);
+}
+[data-theme='dark'] .bg-white\/80 {
+  background-color: rgb(var(--c-surface) / 0.8);
+}
+[data-theme='dark'] .bg-white\/75 {
+  background-color: rgb(var(--c-surface) / 0.75);
+}
+[data-theme='dark'] .bg-\[\#FFFDF9\],
+[data-theme='dark'] .bg-\[\#F4EDE3\] {
+  background-color: rgb(var(--c-surface));
+}
+[data-theme='dark'] .text-white {
+  color: #FAF7F2;
+}
+[data-theme='dark'] input,
+[data-theme='dark'] textarea,
+[data-theme='dark'] select {
+  color: rgb(var(--c-graphite));
+}
+
+/* Padrão botânico/floral delicado em SVG inline (opacidade ~6%) */
+[data-theme='floral'] body {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220' fill='none'%3E%3Cg stroke='%234A665A' stroke-opacity='0.065' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M42 180 C42 135 58 95 78 58'/%3E%3Cpath d='M52 142 C34 134 26 116 32 102 C46 108 54 124 52 142 Z' fill='%234A665A' fill-opacity='0.04'/%3E%3Cpath d='M60 116 C78 112 90 98 90 82 C74 86 62 100 60 116 Z' fill='%234A665A' fill-opacity='0.04'/%3E%3Cpath d='M70 84 C54 74 48 56 54 44 C68 50 74 66 70 84 Z' fill='%234A665A' fill-opacity='0.04'/%3E%3C/g%3E%3Cg stroke='%23C47D64' stroke-opacity='0.075' stroke-width='1.2' fill='%23C47D64' fill-opacity='0.04'%3E%3Ccircle cx='164' cy='58' r='4'/%3E%3Cellipse cx='164' cy='46' rx='4.5' ry='7.5'/%3E%3Cellipse cx='164' cy='70' rx='4.5' ry='7.5'/%3E%3Cellipse cx='152' cy='58' rx='7.5' ry='4.5'/%3E%3Cellipse cx='176' cy='58' rx='7.5' ry='4.5'/%3E%3Cpath d='M164 78 C164 98 158 118 148 134' fill='none' stroke='%234A665A' stroke-opacity='0.06'/%3E%3C/g%3E%3Cg fill='%23C47D64' fill-opacity='0.05'%3E%3Ccircle cx='120' cy='168' r='2.5'/%3E%3Ccircle cx='128' cy='162' r='1.8'/%3E%3Ccircle cx='30' cy='48' r='2'/%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 220px 220px;
+}
+
+[data-theme='floral'] header {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='70' viewBox='0 0 320 70' fill='none'%3E%3Cg stroke='%23C47D64' stroke-opacity='0.06' stroke-width='1.1'%3E%3Ccircle cx='28' cy='18' r='5'/%3E%3Ccircle cx='28' cy='18' r='2' fill='%23C47D64' fill-opacity='0.05'/%3E%3Cpath d='M18 32 C34 26 48 18 62 6' stroke='%234A665A' stroke-opacity='0.06'/%3E%3Cpath d='M260 64 C272 48 286 38 304 34' stroke='%234A665A' stroke-opacity='0.06'/%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+}
+
+/* Cards levemente mais quentes no tema floral */
+[data-theme='floral'] .bg-white {
+  background-color: rgb(var(--c-surface));
 }
 
 /* Custom subtle scrollbars for horizontal carousels */
@@ -51,5 +169,6 @@
   }
   body {
     background: #FFFFFF !important;
+    background-image: none !important;
   }
 }

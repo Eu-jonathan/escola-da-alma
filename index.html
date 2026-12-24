@@ -25,6 +25,18 @@
     />
 
     <title>Escola da Alma — Método Fernanda Machado</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('escola_alma_theme');
+          if (t === 'dark' || t === 'floral' || t === 'light') {
+            document.documentElement.setAttribute('data-theme', t);
+          } else {
+            document.documentElement.setAttribute('data-theme', 'light');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-linen text-graphite font-sans antialiased selection:bg-terracotta-soft selection:text-graphite">
     <div id="root"></div>

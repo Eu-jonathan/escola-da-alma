@@ -30,6 +30,7 @@ import {
   StudentProgressState,
   StudentRecord,
   TccJournalEntry,
+  ThemeMode,
   UserSession,
 } from '../types';
 
@@ -72,9 +73,13 @@ interface AppContextValue {
 
   // Autenticação
   loginWithEmail: (email: string, password: string) => Promise<LoginAttemptResult>;
-  loginWithGoogle: () => Promise<LoginAttemptResult>;
   sendPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => void;
+
+  // Personalização (Avatar & Tema)
+  theme: ThemeMode;
+  setTheme: (mode: ThemeMode) => Promise<void>;
+  updateAvatar: (avatarDataUrl: string | null) => Promise<void>;
 
   // Dados da plataforma
   categories: CourseCategory[];
@@ -150,12 +155,26 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+const THEME_STORAGE_KEY = 'escola_alma_theme';
+const ADMIN_AVATAR_STORAGE_KEY = 'escola_alma_admin_avatar';
+
+function readInitialTheme(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'dark' || raw === 'floral' || raw === 'light') return raw;
+  } catch {
+    // ignore
+  }
+  return 'light';
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [user, setUser] = useState<UserSession | null>(() =>
     authService.getCurrentUser()
   );
+  const [theme, setThemeState] = useState<ThemeMode>(() => readInitialTheme());
   const [authLoading, setAuthLoading] = useState(true);
   const [activeTab, setActiveTabState] = useState<NavTab>(() => {
     const existing = authService.getCurrentUser();
@@ -182,6 +201,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   );
   const [progress, setProgress] = useState<StudentProgressState>(EMPTY_PROGRESS);
   const [journalEntries, setJournalEntries] = useState<TccJournalEntry[]>([]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   useEffect(() => {
     let resolved = false;
@@ -248,6 +276,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               name: studentDoc.name || prev.name,
               firstName:
                 (studentDoc.name || prev.name).trim().split(' ')[0] || 'Aluna',
+              avatarUrl: studentDoc.avatarUrl || undefined,
+              theme: studentDoc.theme || prev.theme,
               planType: studentDoc.planType,
               expiresAtLabel: studentDoc.expiresAtLabel,
               status: studentDoc.status,
@@ -258,6 +288,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             authService.updateCachedSession(updated);
             return updated;
           });
+          if (
+            studentDoc.theme === 'light' ||
+            studentDoc.theme === 'dark' ||
+            studentDoc.theme === 'floral'
+          ) {
+            setThemeState(studentDoc.theme);
+          }
         })
       );
     }
@@ -399,19 +436,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const result = await authService.loginWithEmail(email, password);
     if (result.ok) {
       setUser(result.session);
+      if (result.session.theme) {
+        setThemeState(result.session.theme);
+      }
       setActiveTabState(result.session.role === 'admin' ? 'admin' : 'inicio');
     }
     return result;
   }, []);
 
-  const loginWithGoogle = useCallback(async () => {
-    const result = await authService.loginWithGoogle();
-    if (result.ok) {
-      setUser(result.session);
-      setActiveTabState(result.session.role === 'admin' ? 'admin' : 'inicio');
-    }
-    return result;
-  }, []);
+  const setTheme = useCallback(
+    async (mode: ThemeMode) => {
+      setThemeState(mode);
+      if (!user) return;
+      const nextSession: UserSession = { ...user, theme: mode };
+      setUser(nextSession);
+      authService.updateCachedSession(nextSession);
+      if (user.role === 'student') {
+        await dataService.updateStudentRecord(user.id, { theme: mode });
+      }
+    },
+    [user]
+  );
+
+  const updateAvatar = useCallback(
+    async (avatarDataUrl: string | null) => {
+      if (!user) return;
+      const normalized = avatarDataUrl || '';
+      const nextSession: UserSession = {
+        ...user,
+        avatarUrl: avatarDataUrl || undefined,
+      };
+      setUser(nextSession);
+      authService.updateCachedSession(nextSession);
+
+      if (user.role === 'student') {
+        await dataService.updateStudentRecord(user.id, {
+          avatarUrl: normalized,
+        });
+      } else {
+        try {
+          if (avatarDataUrl) {
+            localStorage.setItem(ADMIN_AVATAR_STORAGE_KEY, avatarDataUrl);
+          } else {
+            localStorage.removeItem(ADMIN_AVATAR_STORAGE_KEY);
+          }
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    },
+    [user]
+  );
 
   const sendPasswordReset = useCallback(async (email: string) => {
     return authService.sendPasswordReset(email);
@@ -796,9 +871,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       isCourseUnlocked,
       isBookUnlocked,
       loginWithEmail,
-      loginWithGoogle,
       sendPasswordReset,
       logout,
+      theme,
+      setTheme,
+      updateAvatar,
       categories,
       courses,
       books,
@@ -852,9 +929,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       isCourseUnlocked,
       isBookUnlocked,
       loginWithEmail,
-      loginWithGoogle,
       sendPasswordReset,
       logout,
+      theme,
+      setTheme,
+      updateAvatar,
       categories,
       courses,
       books,

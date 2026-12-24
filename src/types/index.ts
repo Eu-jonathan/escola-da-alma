@@ -6,6 +6,8 @@ export type AccessPlanType = 'Mensal' | 'Anual' | 'Vitalício';
 
 export type StudentAccessStatus = 'active' | 'paused';
 
+export type ThemeMode = 'light' | 'dark' | 'floral';
+
 export interface UserSession {
   id: string;
   name: string;
@@ -13,6 +15,7 @@ export interface UserSession {
   email: string;
   role: UserRole;
   avatarUrl?: string;
+  theme?: ThemeMode;
   joinedAt: string;
   bio?: string;
   planType?: AccessPlanType;
@@ -215,6 +218,8 @@ export interface StudentRecord {
   id: string;
   name: string;
   email: string;
+  avatarUrl?: string;
+  theme?: ThemeMode;
   status: StudentAccessStatus;
   planType: AccessPlanType;
   unlockedCourseIds: string[];

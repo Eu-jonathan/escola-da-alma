@@ -3,23 +3,28 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Camera,
   CheckCheck,
   CheckCircle2,
   Compass,
   Feather,
+  Flower2,
   HeartHandshake,
   Home,
   LogOut,
+  Moon,
   NotebookPen,
   Send,
   ShieldCheck,
   Sparkles,
+  Sun,
   Trash2,
   User,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { AppNotification, NavTab } from '../../types';
+import { AppNotification, NavTab, ThemeMode } from '../../types';
+import { compressAvatarFile } from '../../utils/avatar';
 import { BrandLogo } from '../brand/BrandLogo';
 
 const FEELING_OPTIONS = [
@@ -62,9 +67,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     isNotebookModalOpen,
     openNotebookModal,
     closeNotebookModal,
+    theme,
+    setTheme,
+    updateAvatar,
   } = useApp();
 
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarFeedback, setAvatarFeedback] = useState<string | null>(null);
   const [quickFeeling, setQuickFeeling] = useState(FEELING_OPTIONS[0]);
   const [quickNoteText, setQuickNoteText] = useState('');
   const [quickSavedToast, setQuickSavedToast] = useState(false);
@@ -177,7 +188,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
             {/* Ícone de Sino com Contador Real de Notificações Não Lidas */}
             <button
-              onClick={() => setShowNotifications((v) => !v)}
+              onClick={() => {
+                setShowUserMenu(false);
+                setShowNotifications((v) => !v);
+              }}
               aria-label="Central de notificações"
               className={`relative p-2 rounded-full transition-colors ${
                 showNotifications
@@ -300,17 +314,190 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             )}
 
             {user && (
-              <button
-                onClick={() => setActiveTab('perfil')}
-                className="w-9 h-9 rounded-full overflow-hidden border-2 border-sand-dark hover:border-terracotta transition-colors focus:outline-none"
-                title={user.name}
-              >
-                <img
-                  src={user.avatarUrl}
-                  alt={user.name}
-                  className="w-full h-full object-cover"
-                />
-              </button>
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    setShowNotifications(false);
+                    setShowUserMenu((v) => !v);
+                  }}
+                  className={`w-9 h-9 rounded-full overflow-hidden border-2 transition-colors focus:outline-none flex items-center justify-center bg-sage-soft text-sage ${
+                    showUserMenu
+                      ? 'border-terracotta'
+                      : 'border-sand-dark hover:border-terracotta'
+                  }`}
+                  title={user.name}
+                  aria-label="Menu do usuário e tema"
+                >
+                  {user.avatarUrl ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <User className="w-4 h-4 text-sage" />
+                  )}
+                </button>
+
+                {showUserMenu && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setShowUserMenu(false)}
+                    />
+                    <div className="absolute right-0 top-12 w-72 bg-white rounded-card shadow-warm border border-sand overflow-hidden z-50">
+                      <div className="p-4 bg-linen/80 border-b border-sand flex items-center gap-3">
+                        <div className="w-11 h-11 rounded-full overflow-hidden border-2 border-terracotta/45 bg-sage-soft text-sage flex items-center justify-center shrink-0">
+                          {user.avatarUrl ? (
+                            <img
+                              src={user.avatarUrl}
+                              alt={user.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <User className="w-5 h-5 text-sage" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-graphite truncate">
+                            {user.name}
+                          </p>
+                          <p className="text-[11px] text-graphite-soft truncate">
+                            {user.email}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="p-3 border-b border-sand/80 space-y-2">
+                        <div className="flex items-center gap-2">
+                          <label className="flex-1 cursor-pointer inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-linen hover:bg-sand/70 border border-sand text-xs font-medium text-graphite transition-colors">
+                            <Camera className="w-3.5 h-3.5 text-sage" />
+                            <span>
+                              {avatarBusy
+                                ? 'Salvando...'
+                                : user.avatarUrl
+                                ? 'Trocar foto'
+                                : 'Adicionar foto'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={avatarBusy}
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!file) return;
+                                setAvatarBusy(true);
+                                setAvatarFeedback(null);
+                                try {
+                                  const dataUrl = await compressAvatarFile(file);
+                                  await updateAvatar(dataUrl);
+                                  setAvatarFeedback('Foto atualizada!');
+                                } catch (err) {
+                                  setAvatarFeedback(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Erro ao salvar foto.'
+                                  );
+                                } finally {
+                                  setAvatarBusy(false);
+                                }
+                              }}
+                            />
+                          </label>
+                          {user.avatarUrl && (
+                            <button
+                              type="button"
+                              disabled={avatarBusy}
+                              onClick={async () => {
+                                setAvatarBusy(true);
+                                try {
+                                  await updateAvatar(null);
+                                  setAvatarFeedback('Foto removida.');
+                                } finally {
+                                  setAvatarBusy(false);
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-linen hover:bg-terracotta-soft/60 border border-sand text-xs text-graphite-muted hover:text-terracotta-dark transition-colors"
+                              title="Remover foto"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {avatarFeedback && (
+                          <p className="text-[11px] text-sage font-medium text-center">
+                            {avatarFeedback}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="p-3 border-b border-sand/80 space-y-2">
+                        <span className="block text-[10.5px] uppercase tracking-wider text-graphite-soft font-semibold px-1">
+                          Aparência
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'light', label: 'Claro', icon: Sun },
+                              { id: 'dark', label: 'Escuro', icon: Moon },
+                              { id: 'floral', label: 'Botânico', icon: Flower2 },
+                            ] as Array<{
+                              id: ThemeMode;
+                              label: string;
+                              icon: React.ComponentType<{ className?: string }>;
+                            }>
+                          ).map((opt) => {
+                            const Icon = opt.icon;
+                            const active = theme === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => void setTheme(opt.id)}
+                                className={`flex flex-col items-center gap-1 py-2 px-1 rounded-xl border text-[11px] font-medium transition-colors ${
+                                  active
+                                    ? 'bg-sage text-linen border-sage'
+                                    : 'bg-linen text-graphite-muted border-sand hover:border-sage/50'
+                                }`}
+                              >
+                                <Icon className="w-3.5 h-3.5" />
+                                <span>{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="p-2 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUserMenu(false);
+                            setActiveTab('perfil');
+                          }}
+                          className="w-full px-3 py-2 rounded-xl hover:bg-linen text-xs font-medium text-graphite flex items-center gap-2 transition-colors"
+                        >
+                          <User className="w-3.5 h-3.5 text-sage" />
+                          <span>Meu Perfil</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUserMenu(false);
+                            logout();
+                          }}
+                          className="w-full px-3 py-2 rounded-xl hover:bg-terracotta-soft/60 text-xs font-medium text-terracotta flex items-center gap-2 transition-colors"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Sair com segurança</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
 
             {user && (

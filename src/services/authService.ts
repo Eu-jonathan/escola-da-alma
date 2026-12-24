@@ -1,14 +1,12 @@
 import {
-  GoogleAuthProvider,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   User,
 } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { AccessPlanType, StudentRecord, UserSession } from '../types';
+import { AccessPlanType, StudentRecord, ThemeMode, UserSession } from '../types';
 import {
   firebaseAuth,
   FIRESTORE_COLLECTIONS,
@@ -17,6 +15,26 @@ import {
 } from './firebaseConfig';
 
 const SESSION_STORAGE_KEY = 'escola_alma_session_v4';
+const THEME_STORAGE_KEY = 'escola_alma_theme';
+const ADMIN_AVATAR_STORAGE_KEY = 'escola_alma_admin_avatar';
+
+function readStoredTheme(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'dark' || raw === 'floral' || raw === 'light') return raw;
+  } catch {
+    // ignore
+  }
+  return 'light';
+}
+
+function readAdminAvatar(): string | undefined {
+  try {
+    return localStorage.getItem(ADMIN_AVATAR_STORAGE_KEY) || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export type LoginAttemptResult =
   | { ok: true; session: UserSession }
@@ -84,8 +102,7 @@ function saveCachedSession(session: UserSession): void {
 
 async function finalizeAuthenticatedUser(
   fbUser: User,
-  fallbackEmail: string,
-  providerLabel: 'email' | 'google'
+  fallbackEmail: string
 ): Promise<LoginAttemptResult> {
   if (!firebaseAuth || !firestoreDb) {
     return {
@@ -134,7 +151,8 @@ async function finalizeAuthenticatedUser(
         displayName.replace(/^Dra\.\s*/i, '').split(' ')[0] || 'Fernanda',
       email: fbUser.email || fallbackEmail,
       role: 'admin',
-      avatarUrl: fbUser.photoURL || undefined,
+      avatarUrl: readAdminAvatar() || fbUser.photoURL || undefined,
+      theme: readStoredTheme(),
       joinedAt: 'Fundadora • Psicóloga TCC',
       bio: 'Psicóloga clínica especialista em Terapia Cognitivo-Comportamental (TCC) voltada ao acolhimento de mulheres.',
       allBooksUnlocked: true,
@@ -168,9 +186,7 @@ async function finalizeAuthenticatedUser(
       ok: false,
       reason: 'paused',
       message:
-        providerLabel === 'google'
-          ? 'Este e-mail ainda não tem acesso liberado na Escola da Alma. Fale com a Dra. Fernanda para liberar seu curso.'
-          : 'Seu acesso encontra-se temporariamente pausado. Entre em contato com a Dra. Fernanda para reativar.',
+        'Seu acesso encontra-se temporariamente pausado. Entre em contato com a Dra. Fernanda para reativar.',
     };
   }
 
@@ -181,7 +197,8 @@ async function finalizeAuthenticatedUser(
     firstName: studentName.trim().split(' ')[0] || 'Aluna',
     email: student.email || fbUser.email || fallbackEmail,
     role: 'student',
-    avatarUrl: fbUser.photoURL || undefined,
+    avatarUrl: student.avatarUrl || undefined,
+    theme: student.theme || readStoredTheme(),
     joinedAt: student.joinedAt
       ? `Acesso criado em ${student.joinedAt}`
       : 'Aluna Escola da Alma',
@@ -217,57 +234,6 @@ export const authService = {
   },
 
   /**
-   * Login com Google em 1 clique — exclusivo para Admin ou alunas já cadastradas e ativas.
-   */
-  async loginWithGoogle(): Promise<LoginAttemptResult> {
-    if (!isFirebaseConfigured() || !firebaseAuth || !firestoreDb) {
-      return {
-        ok: false,
-        reason: 'server_error',
-        message:
-          'Autenticação em nuvem não configurada. Verifique as variáveis VITE_FIREBASE_*.',
-      };
-    }
-
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const cred = await signInWithPopup(firebaseAuth, provider);
-      return await finalizeAuthenticatedUser(
-        cred.user,
-        cred.user.email || '',
-        'google'
-      );
-    } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return {
-          ok: false,
-          reason: 'invalid_credentials',
-          message: 'Janela de login do Google fechada antes de concluir.',
-        };
-      }
-      if (code === 'auth/popup-blocked') {
-        return {
-          ok: false,
-          reason: 'server_error',
-          message:
-            'O navegador bloqueou a janela do Google. Permita pop-ups para este site ou entre com e-mail e senha.',
-        };
-      }
-      return {
-        ok: false,
-        reason: 'invalid_credentials',
-        message:
-          'Não foi possível entrar com o Google agora. Tente novamente ou use e-mail e senha.',
-      };
-    }
-  },
-
-  /**
    * Login unificado via Firebase Authentication (E-mail e Senha) para alunas e Administradora.
    */
   async loginWithEmail(email: string, password: string): Promise<LoginAttemptResult> {
@@ -286,7 +252,7 @@ export const authService = {
         email.trim(),
         password
       );
-      return await finalizeAuthenticatedUser(cred.user, email.trim(), 'email');
+      return await finalizeAuthenticatedUser(cred.user, email.trim());
     } catch {
       return {
         ok: false,

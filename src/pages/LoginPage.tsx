@@ -11,27 +11,6 @@ import {
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { useApp } from '../context/AppContext';
 
-const GoogleIcon: React.FC = () => (
-  <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-    <path
-      fill="#4285F4"
-      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-    />
-    <path
-      fill="#34A853"
-      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
-    />
-    <path
-      fill="#EA4335"
-      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
-    />
-  </svg>
-);
-
 function buildAccessWhatsappUrl(): string {
   const phone = (import.meta.env.VITE_WHATSAPP_NUMBER ?? '').replace(/\D/g, '');
   const message = encodeURIComponent(
@@ -43,7 +22,7 @@ function buildAccessWhatsappUrl(): string {
 }
 
 export const LoginPage: React.FC = () => {
-  const { loginWithEmail, loginWithGoogle, sendPasswordReset } = useApp();
+  const { loginWithEmail, sendPasswordReset } = useApp();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -52,7 +31,6 @@ export const LoginPage: React.FC = () => {
   const [showWhatsappCta, setShowWhatsappCta] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,25 +51,6 @@ export const LoginPage: React.FC = () => {
       }
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const handleGoogleLogin = async () => {
-    setErrorMsg(null);
-    setShowWhatsappCta(false);
-    setSuccessMsg(null);
-    setIsGoogleLoading(true);
-
-    try {
-      const result = await loginWithGoogle();
-      if (!result.ok) {
-        setErrorMsg(result.message);
-        setShowWhatsappCta(
-          result.reason === 'not_registered' || result.reason === 'paused'
-        );
-      }
-    } finally {
-      setIsGoogleLoading(false);
     }
   };
 
@@ -132,7 +91,7 @@ export const LoginPage: React.FC = () => {
                   Seu espaço de acolhimento e evolução.
                 </h1>
                 <p className="text-xs sm:text-sm text-graphite-muted leading-relaxed">
-                  Entre com seu Google ou e-mail cadastrado pela Dra. Fernanda Machado.
+                  Entre com seu e-mail e senha cadastrados pela Dra. Fernanda Machado.
                 </p>
               </div>
 
@@ -162,25 +121,6 @@ export const LoginPage: React.FC = () => {
                   <span>{successMsg}</span>
                 </div>
               )}
-
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                disabled={isGoogleLoading || isSubmitting}
-                className="w-full py-3 px-4 rounded-editorial bg-white hover:bg-linen disabled:opacity-60 border border-sand-dark/90 text-sm font-medium text-graphite shadow-sm flex items-center justify-center gap-2.5 transition-colors"
-              >
-                <GoogleIcon />
-                <span>
-                  {isGoogleLoading ? 'Conectando...' : 'Continuar com Google'}
-                </span>
-              </button>
-
-              <div className="relative flex items-center justify-center">
-                <div className="w-full border-t border-sand" />
-                <span className="absolute bg-white px-3 text-[11px] text-graphite-soft whitespace-nowrap">
-                  ou entre com e-mail e senha
-                </span>
-              </div>
 
               <form onSubmit={handleLogin} className="space-y-4">
                 <div>
@@ -243,7 +183,7 @@ export const LoginPage: React.FC = () => {
 
                 <button
                   type="submit"
-                  disabled={isSubmitting || isGoogleLoading}
+                  disabled={isSubmitting}
                   className="w-full py-3.5 px-5 rounded-editorial bg-terracotta hover:bg-terracotta-dark disabled:opacity-60 text-white font-medium text-sm shadow-sm flex items-center justify-center gap-2 transition-colors"
                 >
                   <span>{isSubmitting ? 'Entrando...' : 'Entrar na Escola da Alma'}</span>

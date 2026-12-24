@@ -50,11 +50,16 @@ service cloud.firestore {
 
     // Alunas:
     // - Cada aluna só pode ler o PRÓPRIO documento (get) para saber seus cursos/livros liberados.
-    // - Listagem, criação, edição e exclusão são ESTRITAMENTE exclusivas da Admin.
+    // - A aluna pode atualizar SOMENTE os próprios campos `avatarUrl` e/ou `theme`.
+    // - Listagem, criação, demais alterações e exclusão são ESTRITAMENTE exclusivas da Admin.
     match /students/{studentId} {
       allow get: if isAdmin() || isOwner(studentId);
       allow list: if isAdmin();
-      allow create, update, delete: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        isOwner(studentId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatarUrl', 'theme'])
+      );
     }
 
     // Vitrine de Cursos (metadados públicos para qualquer usuária autenticada)

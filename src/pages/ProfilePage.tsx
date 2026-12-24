@@ -1,14 +1,53 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   BookOpen,
+  Camera,
+  Check,
   CheckCircle2,
   Feather,
+  Flower2,
   Heart,
   LogOut,
+  Moon,
   ShieldCheck,
   Smartphone,
+  Sun,
+  Trash2,
+  User,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ThemeMode } from '../types';
+import { compressAvatarFile } from '../utils/avatar';
+
+const THEME_OPTIONS: Array<{
+  id: ThemeMode;
+  label: string;
+  description: string;
+  icon: React.ComponentType<{ className?: string }>;
+  previewClass: string;
+}> = [
+  {
+    id: 'light',
+    label: 'Claro',
+    description: 'Linho suave, sálvia e terracota',
+    icon: Sun,
+    previewClass: 'bg-[#FAF7F2] border-[#EAE2D6]',
+  },
+  {
+    id: 'dark',
+    label: 'Escuro',
+    description: 'Acolhedor para leitura noturna',
+    icon: Moon,
+    previewClass: 'bg-[#1A1917] border-[#36332E]',
+  },
+  {
+    id: 'floral',
+    label: 'Botânico',
+    description: 'Linho rosado com traços florais',
+    icon: Flower2,
+    previewClass: 'bg-[#F8F4EE] border-[#D4C7BB]',
+  },
+];
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -23,7 +62,16 @@ export const ProfilePage: React.FC = () => {
     openCoursePlayer,
     openBookReader,
     setActiveTab,
+    theme,
+    setTheme,
+    updateAvatar,
   } = useApp();
+
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarMessage, setAvatarMessage] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
 
   if (!user) return null;
 
@@ -32,27 +80,98 @@ export const ProfilePage: React.FC = () => {
   const favoriteBooks = books.filter((b) => progress.favoriteBookIds.includes(b.id));
   const notesCount = freeNotes.filter((n) => n.studentId === user.id).length;
 
-  const initials = user.name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? '')
-    .join('');
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setAvatarBusy(true);
+    setAvatarMessage(null);
+    try {
+      const compressed = await compressAvatarFile(file);
+      await updateAvatar(compressed);
+      setAvatarMessage({ type: 'ok', text: 'Foto de perfil atualizada com sucesso!' });
+    } catch (err) {
+      setAvatarMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Não foi possível atualizar a foto.',
+      });
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarBusy(true);
+    setAvatarMessage(null);
+    try {
+      await updateAvatar(null);
+      setAvatarMessage({ type: 'ok', text: 'Foto removida.' });
+    } catch {
+      setAvatarMessage({ type: 'error', text: 'Não foi possível remover a foto.' });
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       <section className="bg-white rounded-card border border-sand p-6 shadow-soft flex flex-col sm:flex-row items-center sm:items-start gap-5">
-        {user.avatarUrl ? (
-          <img
-            src={user.avatarUrl}
-            alt={user.name}
-            className="w-20 h-20 rounded-full object-cover border-2 border-terracotta/50 shrink-0"
-          />
-        ) : (
-          <div className="w-20 h-20 rounded-full bg-sage text-linen border-2 border-terracotta/40 flex items-center justify-center font-serif text-2xl font-medium shrink-0">
-            {initials || 'EA'}
+        <div className="flex flex-col items-center gap-2 shrink-0">
+          <label
+            className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-terracotta/50 bg-sage-soft text-sage flex items-center justify-center cursor-pointer group"
+            title="Clique para alterar sua foto"
+          >
+            {user.avatarUrl ? (
+              <img
+                src={user.avatarUrl}
+                alt={user.name}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <User className="w-9 h-9 text-sage" />
+            )}
+            <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+              <Camera className="w-5 h-5" />
+            </span>
+            <input
+              type="file"
+              accept="image/*"
+              disabled={avatarBusy}
+              onChange={handleAvatarChange}
+              className="hidden"
+            />
+          </label>
+
+          <div className="flex items-center gap-1.5">
+            <label className="cursor-pointer text-[11px] font-medium text-sage hover:underline">
+              {avatarBusy
+                ? 'Salvando...'
+                : user.avatarUrl
+                ? 'Trocar foto'
+                : 'Enviar foto'}
+              <input
+                type="file"
+                accept="image/*"
+                disabled={avatarBusy}
+                onChange={handleAvatarChange}
+                className="hidden"
+              />
+            </label>
+            {user.avatarUrl && (
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={handleRemoveAvatar}
+                className="text-graphite-soft hover:text-terracotta p-0.5"
+                title="Remover foto"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-        )}
+        </div>
+
         <div className="text-center sm:text-left flex-1">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
             <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-medium bg-sage-soft text-sage">
@@ -76,6 +195,71 @@ export const ProfilePage: React.FC = () => {
               {user.bio}
             </p>
           )}
+          {avatarMessage && (
+            <p
+              className={`mt-2 text-xs font-medium ${
+                avatarMessage.type === 'ok' ? 'text-sage' : 'text-terracotta'
+              }`}
+            >
+              {avatarMessage.text}
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* Seletor de Tema */}
+      <section className="bg-white rounded-card border border-sand p-5 sm:p-6 shadow-soft space-y-4">
+        <div>
+          <h2 className="font-serif text-lg text-graphite font-medium">
+            Aparência do seu espaço
+          </h2>
+          <p className="text-xs text-graphite-muted mt-0.5">
+            Escolha o visual que traz mais conforto aos seus olhos hoje.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {THEME_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = theme === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => void setTheme(opt.id)}
+                className={`p-3.5 rounded-editorial border text-left transition-all flex items-start gap-3 ${
+                  active
+                    ? 'border-sage bg-sage-soft/50 ring-1 ring-sage/30'
+                    : 'border-sand bg-linen/70 hover:border-sage/50'
+                }`}
+              >
+                <div
+                  className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${opt.previewClass}`}
+                >
+                  <Icon
+                    className={`w-4 h-4 ${
+                      opt.id === 'dark'
+                        ? 'text-[#D68F76]'
+                        : opt.id === 'floral'
+                        ? 'text-[#C47D64]'
+                        : 'text-[#4A665A]'
+                    }`}
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-sm font-semibold text-graphite">
+                      {opt.label}
+                    </span>
+                    {active && <Check className="w-4 h-4 text-sage shrink-0" />}
+                  </div>
+                  <p className="text-[11px] text-graphite-muted mt-0.5">
+                    {opt.description}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </section>
 
